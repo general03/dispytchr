@@ -6,7 +6,8 @@ Thanks for taking the time to contribute! This document explains how to propose 
 
 - Be respectful: this project follows its [Code of Conduct](CODE_OF_CONDUCT.md).
 - For anything bigger than a small fix, **open an issue first** to discuss the approach.
-- Security issues must **not** be reported publicly — see [SECURITY.md](SECURITY.md).
+- Security issues must **not** be reported publicly: use GitHub's
+  [private vulnerability reporting](https://github.com/general03/dispytchr/security/advisories/new).
 
 ## Setting up
 

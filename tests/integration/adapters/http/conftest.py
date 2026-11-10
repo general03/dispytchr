@@ -5,12 +5,42 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dispytchr.adapters.inbound.http import create_app
+from dispytchr.adapters.inbound.http.settings import HttpSettings
 from dispytchr.application.use_cases import UseCases
+from dispytchr.application.use_cases.capture_request import CaptureRequest
+from tests.unit.fakes import (
+    FakeSourceCatalog,
+    FakeStore,
+    FixedClock,
+    SequentialIds,
+    solid_ebook_source,
+)
 
 
 @pytest.fixture
-def app() -> FastAPI:
-    return create_app(UseCases())
+def store() -> FakeStore:
+    return FakeStore()
+
+
+@pytest.fixture
+def sources() -> FakeSourceCatalog:
+    return FakeSourceCatalog([solid_ebook_source()])
+
+
+@pytest.fixture
+def settings() -> HttpSettings:
+    return HttpSettings()
+
+
+@pytest.fixture
+def app(store: FakeStore, sources: FakeSourceCatalog, settings: HttpSettings) -> FastAPI:
+    ids = SequentialIds()
+    capture = CaptureRequest(
+        sources=sources, unit_of_work=store.unit_of_work, clock=FixedClock(), ids=ids
+    )
+    return create_app(
+        UseCases(capture_request=capture), sources=sources, ids=ids, settings=settings
+    )
 
 
 @pytest.fixture

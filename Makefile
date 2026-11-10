@@ -1,9 +1,13 @@
 APP := src/dispytchr/asgi.py
 HOST ?= 127.0.0.1
 PORT ?= 8000
+DB_CONTAINER ?= dispytchr-db
+DB_PORT ?= 5432
+DISPYTCHR_DATABASE_URL ?= postgresql+psycopg://dispytchr:dispytchr@localhost:$(DB_PORT)/dispytchr
+export DISPYTCHR_DATABASE_URL
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock dev run test lint format typecheck check clean
+.PHONY: help install lock dev run db-up db-down migrate test lint format typecheck check clean
 
 help:
 	@grep -E '^[a-z-]+:' $(MAKEFILE_LIST) | cut -d: -f1 | sort
@@ -20,6 +24,18 @@ dev:
 
 run:
 	uv run fastapi run $(APP) --host $(HOST) --port $(PORT)
+
+db-up:
+	docker run -d --name $(DB_CONTAINER) -p $(DB_PORT):5432 \
+		-e POSTGRES_USER=dispytchr -e POSTGRES_PASSWORD=dispytchr -e POSTGRES_DB=dispytchr \
+		postgres:17-alpine
+	until docker exec $(DB_CONTAINER) pg_isready -U dispytchr -q; do sleep 1; done
+
+db-down:
+	docker rm -f $(DB_CONTAINER)
+
+migrate:
+	uv run alembic upgrade head
 
 test:
 	uv run pytest --cov

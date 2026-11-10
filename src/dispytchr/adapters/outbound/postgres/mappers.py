@@ -1,0 +1,86 @@
+"""Conversions between table rows and domain objects, in both directions."""
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from dispytchr.domain.model.contact import Consent, ConsentProof, ConsentPurpose, Contact
+from dispytchr.domain.model.customer_request import CustomerRequest
+from dispytchr.domain.model.email import Email
+from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, SourceId
+from dispytchr.domain.model.timestamp import Timestamp
+
+type Row = Mapping[Any, Any]
+"""A table row as returned by `.mappings()`: column name to value."""
+
+
+def contact_to_row(contact: Contact) -> dict[str, Any]:
+    return {
+        "id": contact.id.value,
+        "email": contact.email.value,
+        "first_seen_at": contact.first_seen_at.value,
+    }
+
+
+def consent_rows(contact: Contact) -> list[dict[str, Any]]:
+    """One `consents` row per proof of the contact."""
+    return [
+        {
+            "id": proof.id.value,
+            "contact_id": contact.id.value,
+            "purpose": consent.purpose.value,
+            "granted_at": proof.granted_at.value,
+            "source_id": proof.source_id.value,
+            "request_id": proof.request_id.value,
+            "wording_version": proof.wording_version,
+        }
+        for consent in contact.consents.values()
+        for proof in consent.proofs
+    ]
+
+
+def contact_from_rows(row: Row, consent_rows: Iterable[Row]) -> Contact:
+    """Rebuild a contact from its row and its `consents` rows, oldest proof first."""
+    consents: dict[ConsentPurpose, Consent] = {}
+    for consent_row in consent_rows:
+        purpose = ConsentPurpose(consent_row["purpose"])
+        proof = _proof_from_row(consent_row)
+        if purpose in consents:
+            consents[purpose].proofs.append(proof)
+        else:
+            consents[purpose] = Consent(purpose=purpose, proofs=[proof])
+    return Contact(
+        id=ContactId(row["id"]),
+        email=Email(row["email"]),
+        first_seen_at=Timestamp(row["first_seen_at"]),
+        consents=consents,
+    )
+
+
+def request_to_row(request: CustomerRequest) -> dict[str, Any]:
+    return {
+        "id": request.id.value,
+        "contact_id": request.contact_id.value,
+        "source_id": request.source_id.value,
+        "received_at": request.received_at.value,
+        "payload": dict(request.payload),
+    }
+
+
+def request_from_row(row: Row) -> CustomerRequest:
+    return CustomerRequest(
+        id=RequestId(row["id"]),
+        contact_id=ContactId(row["contact_id"]),
+        source_id=SourceId(row["source_id"]),
+        received_at=Timestamp(row["received_at"]),
+        payload=row["payload"],
+    )
+
+
+def _proof_from_row(row: Row) -> ConsentProof:
+    return ConsentProof(
+        id=ConsentId(row["id"]),
+        granted_at=Timestamp(row["granted_at"]),
+        source_id=SourceId(row["source_id"]),
+        request_id=RequestId(row["request_id"]),
+        wording_version=row["wording_version"],
+    )

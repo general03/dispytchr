@@ -1,0 +1,51 @@
+schema: spec-driven
+
+context: |
+  Product: dispytchr captures customer requests (form submission, event registration...),
+  stores the contact in a relational knowledge base (PostgreSQL), then dispatches
+  follow-up actions (email, CRM...). Pre-alpha, single-tenant. Never write dispytchr's public domain in the repository.
+  First real source: the SOLID ebook landing page
+  (https://les-principes-solid-en-python.fr, repository `ebook-solid`).
+
+  Non-negotiable architecture constraints (details in docs/architecture.md):
+  - Hexagonal: domain is stdlib-only and I/O-free; ports are typing.Protocol named after
+    the need; third-party libraries only in adapters; bootstrap.py is the only
+    composition root. tests/architecture enforces the dependency rule.
+  - Use cases are synchronous; FastAPI runs them in its threadpool.
+  - Each request source is an inbound adapter concern; storage and each action are
+    outbound ports.
+  - HTTP DTOs are Pydantic models named XRequest (input) and XResponse (output),
+    declared on each route for every status code it can answer.
+
+  Personal data: we store emails, so every change must state its GDPR impact.
+  Consent must be provable (purpose, timestamp, source, wording version).
+
+  Language: artifacts, code, docs and commits in English. User-facing texts of the
+  landing page stay in French.
+
+rules:
+  proposal:
+    - State which hexagonal layers are touched and list new or changed ports
+    - List new third-party dependencies with a justification
+    - State the GDPR impact and what is explicitly out of scope
+  specs:
+    - Name capabilities after business concepts, not technologies
+    - Every requirement uses SHALL or MUST and has at least one WHEN/THEN scenario
+    - Specify observable behaviour only (HTTP contract, stored facts, emitted actions)
+    - Cover invalid input and failure scenarios
+  design:
+    - Describe the flow through ports and adapters and the wiring in bootstrap.py
+    - Give alternatives considered for each decision; significant ones become ADRs in docs/adr/
+  tasks:
+    - Follow the feature flow of docs/architecture.md (domain, ports, use case, UseCases, outbound adapters, HTTP, bootstrap)
+    - Each implementation task comes with its tests (unit with fakes, integration for adapters)
+    - Last task runs make check (ruff, mypy --strict, pytest) green
+
+operations:
+  apply:
+    guidance:
+      - Work one task at a time and tick it in tasks.md only once its tests pass
+      - Never weaken tests/architecture to make code pass
+  archive:
+    guidance:
+      - Update README.md, docs/architecture.md and CHANGELOG.md if behaviour changed

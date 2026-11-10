@@ -13,13 +13,25 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "src" / PACKAGE
 ALLOWED_INTERNAL: dict[str, tuple[str, ...]] = {
     "domain": (f"{PACKAGE}.domain",),
     "application": (f"{PACKAGE}.domain", f"{PACKAGE}.application"),
+    "settings": (),
+    "sources": (f"{PACKAGE}.domain",),
 }
-COMPOSITION_ROOT = (f"{PACKAGE}.bootstrap", f"{PACKAGE}.asgi")
+COMPOSITION_ROOT = (
+    f"{PACKAGE}.bootstrap",
+    f"{PACKAGE}.asgi",
+    f"{PACKAGE}.settings",
+    f"{PACKAGE}.sources",
+)
 FORBIDDEN_INTERNAL: dict[str, tuple[str, ...]] = {
     "adapters.inbound": (*COMPOSITION_ROOT, f"{PACKAGE}.adapters.outbound"),
     "adapters.outbound": (*COMPOSITION_ROOT, f"{PACKAGE}.adapters.inbound"),
 }
-STDLIB_ONLY_LAYERS = ("domain", "application")
+STDLIB_ONLY_LAYERS = ("domain", "application", "settings", "sources")
+# Modules of the composition root that only some modules may import.
+ONLY_IMPORTED_BY: dict[str, tuple[str, ...]] = {
+    f"{PACKAGE}.settings": (f"{PACKAGE}.bootstrap",),
+    f"{PACKAGE}.sources": (f"{PACKAGE}.bootstrap",),
+}
 
 
 def module_name(path: Path, root: Path = PACKAGE_ROOT) -> str:
@@ -59,6 +71,9 @@ def violations(path: Path, root: Path = PACKAGE_ROOT) -> list[str]:
         path.read_text(encoding="utf-8"), current, is_package=path.name == "__init__.py"
     ):
         top = imported.split(".")[0]
+        for restricted, importers in ONLY_IMPORTED_BY.items():
+            if _matches(imported, (restricted,)) and current not in importers:
+                found.append(f"{current} imports {imported}")
         if top == PACKAGE:
             if top_layer in ALLOWED_INTERNAL and not _matches(
                 imported, ALLOWED_INTERNAL[top_layer]
@@ -76,12 +91,23 @@ def python_files(*layers: str) -> list[Path]:
     return sorted(p for layer in layers for p in (PACKAGE_ROOT / layer).rglob("*.py"))
 
 
-CHECKED_FILES = python_files("domain", "application", "adapters")
+COMPOSITION_ROOT_FILES = sorted(
+    PACKAGE_ROOT / f"{name}.py" for name in ("bootstrap", "asgi", "settings", "sources")
+)
+CHECKED_FILES = python_files("domain", "application", "adapters") + COMPOSITION_ROOT_FILES
 
 
 def test_scanner_sees_every_layer() -> None:
     layers = {module_name(p).split(".")[1] for p in CHECKED_FILES}
-    assert layers == {"domain", "application", "adapters"}
+    assert layers == {
+        "domain",
+        "application",
+        "adapters",
+        "bootstrap",
+        "asgi",
+        "settings",
+        "sources",
+    }
 
 
 @pytest.mark.parametrize("path", CHECKED_FILES, ids=lambda p: module_name(p))
@@ -126,6 +152,51 @@ def test_layer_respects_dependency_rule(path: Path) -> None:
             "adapters/inbound/http/routers/x.py",
             "from dispytchr.asgi import app\n",
             "dispytchr.adapters.inbound.http.routers.x imports dispytchr.asgi",
+        ),
+        (
+            "adapters/outbound/x.py",
+            "from dispytchr.sources import SOURCES\n",
+            "dispytchr.adapters.outbound.x imports dispytchr.sources",
+        ),
+        (
+            "adapters/outbound/x.py",
+            "from dispytchr.settings import Settings\n",
+            "dispytchr.adapters.outbound.x imports dispytchr.settings",
+        ),
+        (
+            "asgi.py",
+            "from dispytchr.settings import Settings\n",
+            "dispytchr.asgi imports dispytchr.settings",
+        ),
+        (
+            "asgi.py",
+            "from dispytchr import sources\n",
+            "dispytchr.asgi imports dispytchr.sources",
+        ),
+        (
+            "sources.py",
+            "from dispytchr.adapters.outbound.in_memory import catalog\n",
+            "dispytchr.sources imports dispytchr.adapters.outbound.in_memory",
+        ),
+        (
+            "sources.py",
+            "from dispytchr.application.ports.outbound.source_catalog import SourceCatalog\n",
+            "dispytchr.sources imports dispytchr.application.ports.outbound.source_catalog",
+        ),
+        (
+            "settings.py",
+            "from dispytchr.adapters.inbound.http.settings import HttpSettings\n",
+            "dispytchr.settings imports dispytchr.adapters.inbound.http.settings",
+        ),
+        (
+            "settings.py",
+            "import pydantic\n",
+            "dispytchr.settings imports third-party pydantic",
+        ),
+        (
+            "sources.py",
+            "import pydantic\n",
+            "dispytchr.sources imports third-party pydantic",
         ),
     ],
 )

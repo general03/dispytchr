@@ -7,7 +7,7 @@ name = "dispytchr"
 version = "0.1.0.dev0"
 description = "dispytchr — HTTP API built with FastAPI on a hexagonal (ports & adapters) architecture."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "David Rigaudie" }]
@@ -19,13 +19,14 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi[standard]>=0.115",
+    "psycopg[binary]>=3.3.8",
+    "sqlalchemy>=2.1.8",
 ]
 
 [project.urls]
@@ -42,6 +43,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
+    "testcontainers[postgres]>=4.15.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -52,8 +54,8 @@ include = ["src/dispytchr", "tests", "docs", "README.md", "LICENSE", "CHANGELOG.
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
-src = ["src", "tests"]
+target-version = "py314"
+src = ["src", "."]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF", "PT", "TID", "ANN", "FAST"]
@@ -65,16 +67,17 @@ ban-relative-imports = "all"
 "tests/**" = ["ANN"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 strict = true
-mypy_path = "src"
+mypy_path = ["src", "."]
+explicit_package_bases = true
 files = ["src", "tests"]
 warn_unreachable = true
 
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 markers = [
     "architecture: checks on layer boundaries (hexagonal dependency rule)",
