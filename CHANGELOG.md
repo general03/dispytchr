@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Action dispatch: each source declares the actions to run once a request is captured. Every attempt is recorded (`succeeded`, `failed` with an
+  error summary, or `skipped`) in the new `action_attempts` table (migration `0002`).
+- Email action sent over SMTP (stdlib `smtplib`, STARTTLS or SSL, timeout), with
+  text and HTML templates. Each email action has a per-contact cooldown.
+- Configuration from `DISPYTCHR_SMTP_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`,
+  `_SECURITY`, `_FROM` and `_TIMEOUT`; `make mail-up` and `make mail-down` run Mailpit for
+  local development, used by `make dev`.
+- Your own configuration stays outside the repository: `DISPYTCHR_SOURCES_MODULE` names
+  the module that declares your sources, `DISPYTCHR_TEMPLATES_DIR` the directory of your
+  email templates. Both are required; dispytchr ships an example of both
+  (`example-signup`, `welcome`), used by `make dev`.
 - Requires Python 3.14: identifiers use the standard library `uuid.uuid7()`.
 - Request capture: `POST /sources/{source_id}/requests` stores the contact (one per
   normalized email), every request, and the opt-in newsletter consent with its proof
   (purpose, timestamp, source, request, wording version).
-- First source `solid-ebook` (SOLID ebook landing page), declared in
-  `src/dispytchr/sources.py`.
 - Protection of public sources: `Origin` allowlist (CORS and server-side check, 403),
   per-IP sliding-window rate limit (429 with `Retry-After`), honeypot field `website`,
   4 KiB body limit (413).
@@ -33,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking (HTTP contract)**: `POST /sources/{source_id}/requests` answers `503
+  {"detail", "request_id"}` when one of the source's actions fails. The request is stored
+  anyway; submitting again retries the actions.
+- The application does not start if an action references an unknown email template or
+  misses a parameter of its template.
 - Request validation errors are answered as `422 {"detail": "<message>"}`, like domain
   errors.
 - `create_app` also receives the source catalog, the id generator and the HTTP settings;
@@ -42,5 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Emails and newsletter consents are now stored. Consent is opt-in only and provable.
   Client IP addresses are used in memory for rate limiting and never persisted.
+- An email action sends a transactional message requested by the visitor, with or
+  without newsletter consent. Action attempts store neither the address nor the message
+  body. The per-contact cooldown stops the form from being used to flood someone else's
+  mailbox.
 
 [Unreleased]: https://github.com/general03/dispytchr/commits/main

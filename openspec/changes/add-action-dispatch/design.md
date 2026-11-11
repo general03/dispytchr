@@ -1,22 +1,22 @@
 ## Context
 
 `add-request-capture` (prerequisite, archived first) gives a `CaptureRequest` use case
-that stores contact, request and consent and answers `201`. The landing page will stop
-offering the PDF in the browser: the email is the only delivery channel, so its failure
-must be visible to the visitor.
+that stores contact, request and consent and answers `201`. For a signup form that
+promises something by email, the email is the only delivery channel, so its failure must
+be visible to the visitor.
 
 ## Goals / Non-Goals
 
 **Goals**
 
-- Deliver the ebook by email right after the capture.
+- Send the email of a source right after the capture.
 - Keep the switch to asynchronous dispatch a matter of replacing an adapter, not of
   rewriting the use case or the HTTP contract.
-- Cut the landing page over from Mailchimp.
+- Keep each user's sources and templates outside the open-source repository.
 
 **Non-Goals**
 
-- Retries, outbox, worker, CLI replay, CRM, Substack.
+- Retries, outbox, worker, CLI replay, CRM.
 
 ## Flow
 
@@ -50,26 +50,27 @@ then, not now.
 
 ### D2. Failure answers `503`, capture is kept
 
-The visitor has no other way to get the ebook, so a silent `201` would lose them. `503`
-lets the landing page say "réessaie dans un instant". Resubmitting creates a new request
+The visitor may have no other way to get what the email brings, so a silent `201` would
+lose them. `503` lets the calling page ask them to retry in a moment. Resubmitting creates a new request
 for the same contact (dedup by email) and retries the actions.
 *Alternative*: `201` and manual replay. Rejected: the visitor would wait for an email
 that never comes.
 
 ### D3. Dispatch policy declared with the source, in Python
 
-Following D3 of `add-request-capture`, actions are declared on the `Source` in
-`src/dispytchr/sources.py`:
+Following D3 of `add-request-capture`, actions are declared on the `Source`, in the
+sources module (D10):
 
 ```python
 Source(
-    id=SourceId("solid-ebook"),
+    id=SourceId("example-signup"),
     # ... capture settings from add-request-capture
     actions=(
         EmailAction(
-            name="send-ebook",
-            template="ebook-solid",
-            parameters={"ebook_url": "https://<external-storage>/ebook-solid-python.pdf"},
+            name="send-welcome",
+            template="welcome",
+            cooldown=timedelta(hours=1),
+            parameters={"link_url": "https://www.example.org/welcome"},
         ),
     ),
 )
@@ -91,14 +92,16 @@ domain. Stdlib covers the need; no runtime dependency.
 
 ### D5. Templates with `string.Template`, versioned in the repository
 
-`adapters/outbound/email/templates/ebook-solid.{txt,html}` with `$ebook_url`
-placeholders. Enough for one transactional message; Jinja2 only if templates grow
+`<name>.txt` (starting with a `Subject:` line) and `<name>.html`, with `$link_url`-style
+placeholders, read from the templates directory (D10). The repository ships
+`adapters/outbound/email/templates/welcome.{txt,html}` as an example. Enough for one transactional message; Jinja2 only if templates grow
 logic.
 
-### D6. Ebook on external storage, permanent public link
+### D6. Links are parameters, files stay elsewhere
 
-dispytchr only holds the URL as configuration: no storage port, no signed URL. The
-hosting provider can change without code changes.
+When an email brings a file, it carries a permanent link held as an action parameter:
+no storage port, no signed URL, no attachment. The hosting provider can change without
+code changes.
 
 ### D7. Mailpit for development and integration tests
 
@@ -111,7 +114,7 @@ real provider during the deliverability test.
 The `Origin` check and the per-IP rate limit do not stop a script that changes IP and
 sets the header itself. Once each submission sends an email, such a script could flood
 a third-party mailbox. Each `EmailAction` therefore declares a `cooldown`
-(`timedelta(hours=1)` for `send-ebook`). Before running an action, the use case asks
+(`timedelta(hours=1)` for the example `send-welcome`). Before running an action, the use case asks
 `ActionAttemptRepository.last_success(contact_id, action_name)`; within the cooldown the
 action is not run and the attempt is recorded as `skipped`. The decision ("is this
 attempt within the cooldown?") is a domain rule; the lookup joins `action_attempts` to
@@ -130,41 +133,57 @@ within the cooldown. Rejected: it reveals known addresses.
 coming through another site, but any non-browser client can forge it. A CAPTCHA is the
 only real barrier against scripts. Not built now (YAGNI): the per-IP limit, the
 honeypot and the per-contact cooldown bound the damage. Trigger: unusual volumes of
-`skipped` attempts or of 429 answers. Plan: Cloudflare Turnstile widget on the landing
+`skipped` attempts or of 429 answers. Plan: Cloudflare Turnstile widget on the calling
 page, token sent in the body and verified server-side in `get_protected_source`,
 enabled per source.
 *Alternative*: hCaptcha, same integration.
 
+### D10. Your sources and templates live outside the repository
+
+dispytchr is open source, and each user serves their own sources. Two outbound adapters
+read them: `in_memory/sources_module.load_sources` imports the module named by
+`DISPYTCHR_SOURCES_MODULE` (any importable module with a `SOURCES` tuple of `Source`),
+and `email/templates.load_templates` reads the templates of `DISPYTCHR_TEMPLATES_DIR`.
+`bootstrap.py` only passes them the settings. Both settings are required, with no
+default: a forgotten setting in production must not silently serve the example, and your
+sources must not silently pick up an example template of the same name. `make dev` sets
+both to the neutral example shipped in the repository (`dispytchr.sources`,
+`adapters/outbound/email/templates/`), so it works out of the box. A module that cannot
+be imported, an empty or wrongly typed `SOURCES`, or a missing templates directory stops
+the application and names the culprit. Since the cooldown
+looks up attempts by action name across all sources, the domain value object
+`DeclaredSources` (used by every `SourceCatalog`) rejects an action name declared by two
+sources, as it rejects duplicate source identifiers.
+*Alternatives*: a YAML or JSON file (rejected: loses the mypy check and the value
+objects' validation of D3); a private fork holding the user's `sources.py` (rejected:
+every upstream change has to be merged by hand).
+
 ## Risks / Trade-offs
 
 - **SMTP latency is on the visitor's request** (typically < 2 s, bounded at 10 s) →
-  the landing page shows a loading state; asynchronous dispatch is the long-term fix.
+  the calling page shows a loading state; asynchronous dispatch is the long-term fix.
 - **Resubmission resends all actions**, including those that had succeeded → harmless
   with a single email action; must be revisited when CRM actions arrive (idempotency).
-- **Deliverability**: a new sender domain can land in spam → SPF, DKIM, DMARC and a test
-  on Gmail, Outlook and Proton before cutover.
+- **Deliverability**: a new sender domain can land in spam → SPF, DKIM and DMARC, and a
+  test on the main mailbox providers, before going live.
 - **Email bombing of a third party**: a script submits someone else's address → at most
-  one ebook email per address per hour (D8), plus the per-IP limit; CAPTCHA if abuse
-  shows up (D9).
-- **A visitor who did not receive the email and resubmits within the hour gets nothing
-  new** → the landing page tells them to check their spam folder; a failed send does
-  not start the cooldown, so real delivery errors can still be retried.
-- **The PDF stays reachable by anyone with the link** → accepted: the ebook is free; the
-  goal is collecting verified emails, not protecting the file.
+  one email per action, address and cooldown (D8), plus the per-IP limit; CAPTCHA if
+  abuse shows up (D9).
+- **A visitor who did not receive the email and resubmits within the cooldown gets
+  nothing new** → the calling page tells them to check their spam folder; a failed send
+  does not start the cooldown, so real delivery errors can still be retried.
+- **A sources module runs code at startup** → it is chosen by whoever runs dispytchr,
+  like any other code they deploy; it is never read from a request.
 
 ## Migration Plan
 
-1. Deploy dispytchr with `add-request-capture` and this change on its public host, run
-   migrations.
-2. Upload the PDF to external storage and set `ebook_url`.
-3. Configure SPF/DKIM/DMARC, send test emails, check spam scores.
-4. Cut the landing page over (tasks section 6).
-5. Rollback: revert `index.html` in `ebook-solid`; Mailchimp still works and contacts
-   captured meanwhile stay in dispytchr.
+1. Write your sources module and templates outside the repository (copy the example).
+2. Deploy dispytchr with `DISPYTCHR_SOURCES_MODULE`, `DISPYTCHR_TEMPLATES_DIR` and the
+   `DISPYTCHR_SMTP_*` settings, run migrations (`0002` adds `action_attempts`).
+3. Configure SPF/DKIM/DMARC for the sender domain, send test emails, check spam scores.
+4. Point your form to `POST /sources/{source_id}/requests` and handle `201`, `422`,
+   `429` and `503`.
 
 ## Open Questions
 
-- Storage provider for the PDF and SMTP provider (configuration only).
-- Cooldown duration: 1 hour proposed for `send-ebook`.
-- Exact French wording of the email and of the consent checkbox (fixes
-  `consent_wording_version`).
+- Cooldown duration: 1 hour in the example, chosen per action.

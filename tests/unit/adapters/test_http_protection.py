@@ -60,9 +60,9 @@ def test_refused_hits_are_not_counted() -> None:
 def test_keys_are_independent() -> None:
     limiter = SlidingWindowRateLimiter(clock=FakeTime())
     for _ in range(2):
-        limiter.hit(("solid-ebook", "1.1.1.1"), LIMIT)
+        limiter.hit(("example-signup", "1.1.1.1"), LIMIT)
 
-    assert limiter.hit(("solid-ebook", "2.2.2.2"), LIMIT) is None
+    assert limiter.hit(("example-signup", "2.2.2.2"), LIMIT) is None
     assert limiter.hit(("other", "1.1.1.1"), LIMIT) is None
 
 

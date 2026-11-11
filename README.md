@@ -4,8 +4,8 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.14-blue)
 
-> **Status: pre-alpha.** Requests are captured and stored; follow-up actions are not
-> dispatched yet.
+> **Status: pre-alpha.** Requests are captured and stored; the only action so far sends
+> an email over SMTP.
 
 dispytchr captures customer requests — a form submission, an event registration... —
 collects the contact's email address, stores it in a knowledge base and dispatches
@@ -51,8 +51,9 @@ cd dispytchr
 uv sync
 
 make db-up        # PostgreSQL 17 in Docker on :5432 (requires Docker)
+make mail-up      # Mailpit in Docker: SMTP on :1025, web UI on http://localhost:8025
 make migrate      # alembic upgrade head
-make dev          # development server, auto-reload on :8000
+make dev          # development server, auto-reload on :8000, emails sent to Mailpit
 make run          # production mode
 ```
 
@@ -71,10 +72,42 @@ Settings are read from the environment by `settings.py`:
 | `DISPYTCHR_DATABASE_URL` | *(required)* | PostgreSQL database, e.g. `postgresql+psycopg://dispytchr:dispytchr@localhost:5432/dispytchr` (also used by `alembic`; the `Makefile` sets this local value) |
 | `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` | *(none)* | Comma-separated origins added to every public source, e.g. `http://localhost:8080` in development |
 | `DISPYTCHR_TRUSTED_PROXIES` | *(none)* | Comma-separated IPs or CIDR networks allowed to set `X-Forwarded-For` (the reverse proxy) |
+| `DISPYTCHR_SMTP_HOST` | *(required)* | SMTP server used by email actions (`make dev` uses the local Mailpit) |
+| `DISPYTCHR_SMTP_FROM` | *(required)* | Sender address, e.g. `Example <hello@example.org>`; its domain is also used for the `Message-ID` |
+| `DISPYTCHR_SMTP_PORT` | `587` | SMTP port |
+| `DISPYTCHR_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` (implicit TLS, usually port 465), or `none` (plain text, local Mailpit only) |
+| `DISPYTCHR_SMTP_USERNAME`, `DISPYTCHR_SMTP_PASSWORD` | *(none)* | SMTP login, skipped when the username is empty |
+| `DISPYTCHR_SMTP_TIMEOUT` | `10` | Seconds before an SMTP exchange is abandoned and the attempt recorded as failed |
+| `DISPYTCHR_SOURCES_MODULE` | *(required)* | Importable Python module whose `SOURCES` tuple declares your sources (`make dev` uses the example `dispytchr.sources`) |
+| `DISPYTCHR_TEMPLATES_DIR` | *(required)* | Directory of your email templates (`make dev` uses the example in `src/dispytchr/adapters/outbound/email/templates`) |
 
-Request sources are declared in Python in
-[`src/dispytchr/sources.py`](src/dispytchr/sources.py) (checked by mypy, validated at
-startup). Changing a source means a deploy.
+### Your sources and templates
+
+dispytchr ships an example source (`example-signup`, which sends a `welcome` email), served
+by `make dev`. Keep your own configuration outside the repository, so you never fork the
+code:
+
+```
+my_config/
+├── my_config/__init__.py
+├── my_config/sources.py     # SOURCES = (Source(...), ...), see src/dispytchr/sources.py
+└── templates/
+    ├── welcome.txt          # starts with a "Subject: ..." line, then an empty line
+    └── welcome.html
+```
+
+```bash
+PYTHONPATH=/path/to/my_config \
+DISPYTCHR_SOURCES_MODULE=my_config.sources \
+DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates \
+make dev
+```
+
+Sources are Python (checked by mypy when you run it on your module) and are validated at
+startup: duplicate ids, an action name used by two sources, an action whose template is
+missing, or a placeholder (`$name`) without a parameter stops the application. Changing
+a source means a restart. When the wording of a consent checkbox changes, bump the
+source's `consent_wording_version`.
 
 The rate limiter is in memory: run a **single worker** process.
 
@@ -82,7 +115,7 @@ The rate limiter is in memory: run a **single worker** process.
 
 ```
 POST /sources/{source_id}/requests
-Origin: https://les-principes-solid-en-python.fr
+Origin: https://www.example.org
 Content-Type: application/json
 
 {"email": "alice@example.com", "newsletter_consent": true, "website": ""}
@@ -96,17 +129,25 @@ Content-Type: application/json
 
 | Status | Body | When |
 |--------|------|------|
-| `201` | `{"request_id": "<uuid>"}` | captured (also returned when the honeypot is filled, without storing anything) |
+| `201` | `{"request_id": "<uuid>"}` | captured and no action failed (also returned when the honeypot is filled, without storing anything) |
 | `403` | `{"detail": ...}` | `Origin` missing or not allowed for the source |
 | `404` | `{"detail": ...}` | unknown source |
 | `413` | `{"detail": ...}` | body larger than 4 KiB |
 | `422` | `{"detail": ...}` | invalid body or email address |
 | `429` | `{"detail": ...}` + `Retry-After` | more than the source's limit (default 5 per IP per 10 minutes) |
+| `503` | `{"detail": ..., "request_id": "<uuid>"}` | captured, but an action failed (e.g. the email was not sent); submitting again retries |
 
 Each submission stores the contact (one per normalized email), the request (source,
 timestamp, payload) and, when given, the newsletter consent with its proof (purpose,
 timestamp, source, request, wording version). Client IP addresses are only used in
 memory for rate limiting and never stored.
+
+Once the capture is stored, the source's actions run in the declared order, during the
+request. Each attempt is recorded as `succeeded`, `failed` (with a short error summary
+such as `smtp timeout`) or `skipped`, without the address or the message body. An email
+action is skipped when the contact already received it successfully within its cooldown
+(e.g. 1 hour); the answer is still `201`, so it does not reveal whether
+an address is known.
 
 ## Architecture
 
@@ -120,16 +161,45 @@ src/dispytchr/
 │   ├── ports/
 │   │   ├── inbound/     # driving ports: what the app offers
 │   │   └── outbound/    # driven ports: what the app needs
+│   ├── services/        # application services, e.g. EmailActionExecutor (templates → EmailSender)
 │   └── use_cases/
 ├── adapters/            # technology-specific implementations
 │   ├── inbound/
 │   │   └── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
-│   └── outbound/        # postgres/ (+ Alembic migrations), in_memory/, system clock & ids
+│   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), in_memory/,
+│                        # system clock & ids
 ├── bootstrap.py         # composition root: wires adapters to ports
 ├── settings.py          # settings from DISPYTCHR_* environment variables (read by bootstrap)
-├── sources.py           # declared request sources (configuration, read by bootstrap)
+├── sources.py           # example request sources (used by `make dev`)
 └── asgi.py              # ASGI entrypoint: create_app(bootstrap())
 ```
+
+### Use case or application service?
+
+| | Use case (`application/use_cases/`) | Application service (`application/services/`) |
+|---|---|---|
+| Called by | an inbound adapter (HTTP route, later a CLI or a worker) | a use case, through an outbound port or directly |
+| Port | implements an **inbound** port, exposed on `UseCases` | usually implements an **outbound** port, on top of other outbound ports |
+| Answers | one thing the outside world asks for: one verb (`CaptureRequest`) | one step a use case needs, without saying how it is done |
+| Transaction | opens its units of work and decides when to `commit()` | never opens a unit of work, never commits |
+| Calls other use cases | never | never |
+| Example | `CaptureRequest`: store the request, then run its actions | `EmailActionExecutor`: run an email action (template → `EmailSender`) |
+
+How to choose:
+
+1. Something outside calls it (a route, a command, a message)? **Use case.**
+2. A use case needs it, and it combines other ports or holds logic that stays the same
+   whatever the technology (filling a template, choosing what to send)? **Application
+   service.** If the use case should not know how it is done, put an outbound port in front
+   of it, as `ActionDispatcher` does.
+3. It is a business rule that needs no port at all (no storage, no clock, no sending)?
+   It belongs to the **domain** (`domain/model/`, or `domain/services/` when it spans several
+   aggregates).
+4. It talks to a technology (SQL, SMTP, files, HTTP)? **Outbound adapter**, behind a port.
+
+Signs you picked wrong: a service that commits, or that an adapter calls directly, is a
+use case. A use case that no adapter calls is a service.
+More in [`docs/architecture.md`](docs/architecture.md#application-services).
 
 Dependencies always point inwards; only the composition root (`bootstrap.py`, `asgi.py`)
 may import every layer, to plug concrete adapters into the ports. The rule is checked on
@@ -146,7 +216,9 @@ Details and rationale: [`docs/architecture.md`](docs/architecture.md) and
 uv sync                          # create the virtualenv with dev dependencies
 uv run pre-commit install        # enable git hooks
 uv run pytest                    # tests (unit, integration, architecture); Docker needed
-                                 # for the PostgreSQL tests (testcontainers)
+                                 # for the PostgreSQL and Mailpit tests (testcontainers)
+uv run pytest --ignore=tests/integration/adapters/postgres \
+  --ignore=tests/integration/adapters/email     # without Docker
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```

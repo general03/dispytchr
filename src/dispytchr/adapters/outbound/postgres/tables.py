@@ -4,6 +4,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     MetaData,
+    PrimaryKeyConstraint,
     Table,
     Text,
     Uuid,
@@ -52,4 +53,16 @@ consents = Table(
     ForeignKeyConstraint(
         ["request_id"], ["customer_requests.id"], deferrable=True, initially="DEFERRED"
     ),
+)
+
+action_attempts = Table(
+    "action_attempts",
+    metadata,
+    Column("request_id", Uuid, ForeignKey("customer_requests.id"), nullable=False),
+    Column("action_name", Text, nullable=False),
+    Column("attempted_at", DateTime(timezone=True), nullable=False),
+    Column("outcome", Text, nullable=False),
+    Column("error_summary", Text, nullable=True),
+    # A request runs each action of its source once.
+    PrimaryKeyConstraint("request_id", "action_name"),
 )

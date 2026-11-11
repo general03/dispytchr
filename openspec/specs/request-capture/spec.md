@@ -15,9 +15,9 @@ provided per environment (e.g. a local origin in development).
 
 #### Scenario: Declared source
 
-- **WHEN** the catalog declares the source `solid-ebook` of kind `public` allowed from
-  `https://les-principes-solid-en-python.fr`
-- **THEN** the endpoint `POST /sources/solid-ebook/requests` accepts requests
+- **WHEN** the catalog declares the source `example-signup` of kind `public` allowed from
+  `https://www.example.org`
+- **THEN** the endpoint `POST /sources/example-signup/requests` accepts requests
 
 #### Scenario: Invalid source identifier
 
@@ -45,7 +45,7 @@ The system SHALL expose `POST /sources/{source_id}/requests` accepting a JSON bo
 #### Scenario: Valid submission
 
 - **WHEN** a client posts `{"email": "alice@example.com", "newsletter_consent": true}`
-  to `/sources/solid-ebook/requests` from an allowed origin
+  to `/sources/example-signup/requests` from an allowed origin
 - **THEN** the system responds `201 Created` with a body `{"request_id": "<id>"}`
 - **AND** the request and the contact are stored as described in `contact-store`
 
@@ -77,10 +77,10 @@ those origins.
 
 #### Scenario: Allowed origin
 
-- **WHEN** a request to `/sources/solid-ebook/requests` carries
-  `Origin: https://les-principes-solid-en-python.fr`
+- **WHEN** a request to `/sources/example-signup/requests` carries
+  `Origin: https://www.example.org`
 - **THEN** the request is processed and the response carries
-  `Access-Control-Allow-Origin: https://les-principes-solid-en-python.fr`
+  `Access-Control-Allow-Origin: https://www.example.org`
 
 #### Scenario: Foreign origin
 
@@ -94,7 +94,7 @@ those origins.
 
 #### Scenario: Preflight
 
-- **WHEN** a browser sends `OPTIONS /sources/solid-ebook/requests` from an allowed origin
+- **WHEN** a browser sends `OPTIONS /sources/example-signup/requests` from an allowed origin
 - **THEN** the system answers the preflight allowing method `POST` and header
   `Content-Type`
 

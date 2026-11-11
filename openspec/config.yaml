@@ -4,8 +4,9 @@ context: |
   Product: dispytchr captures customer requests (form submission, event registration...),
   stores the contact in a relational knowledge base (PostgreSQL), then dispatches
   follow-up actions (email, CRM...). Pre-alpha, single-tenant. Never write dispytchr's public domain in the repository.
-  First real source: the SOLID ebook landing page
-  (https://les-principes-solid-en-python.fr, repository `ebook-solid`).
+  Open source: the repository stays generic. Each user keeps their own sources and email
+  templates outside it (DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR); the repository
+  only ships a neutral example (`example-signup`, template `welcome`).
 
   Non-negotiable architecture constraints (details in docs/architecture.md):
   - Hexagonal: domain is stdlib-only and I/O-free; ports are typing.Protocol named after
@@ -20,8 +21,7 @@ context: |
   Personal data: we store emails, so every change must state its GDPR impact.
   Consent must be provable (purpose, timestamp, source, wording version).
 
-  Language: artifacts, code, docs and commits in English. User-facing texts of the
-  landing page stay in French.
+  Language: artifacts, code, docs and commits in English.
 
 rules:
   proposal:

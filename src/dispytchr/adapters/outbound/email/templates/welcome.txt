@@ -1,0 +1,12 @@
+Subject: Welcome! Here is your link
+
+Hello,
+
+Thank you for signing up. Here is the link you asked for:
+
+$link_url
+
+Keep this email to find the link again later.
+
+--
+You get this email because this address was entered on our website. If it was not you, just ignore this message: you will get nothing else.

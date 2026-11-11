@@ -3,14 +3,17 @@ HOST ?= 127.0.0.1
 PORT ?= 8000
 DB_CONTAINER ?= dispytchr-db
 DB_PORT ?= 5432
+MAIL_CONTAINER ?= dispytchr-mail
+MAIL_SMTP_PORT ?= 1025
+MAIL_UI_PORT ?= 8025
 DISPYTCHR_DATABASE_URL ?= postgresql+psycopg://dispytchr:dispytchr@localhost:$(DB_PORT)/dispytchr
 export DISPYTCHR_DATABASE_URL
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock dev run db-up db-down migrate test lint format typecheck check clean
+.PHONY: help install lock dev run db-up db-down mail-up mail-down migrate test lint format typecheck check clean
 
 help:
-	@grep -E '^[a-z-]+:' $(MAKEFILE_LIST) | cut -d: -f1 | sort
+	@grep -E '^[a-z-]+:' $(MAKEFILE_LIST) | cut -d: -f1 | sort -u
 
 install:
 	uv sync
@@ -19,6 +22,14 @@ install:
 lock:
 	uv lock
 
+# `make dev` serves the example sources and sends emails to the local Mailpit (`make mail-up`),
+# unless DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR and DISPYTCHR_SMTP_* are set.
+dev: export DISPYTCHR_SMTP_HOST ?= localhost
+dev: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
+dev: export DISPYTCHR_SMTP_SECURITY ?= none
+dev: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
+dev: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
+dev: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
 dev:
 	uv run fastapi dev $(APP) --host $(HOST) --port $(PORT)
 
@@ -33,6 +44,14 @@ db-up:
 
 db-down:
 	docker rm -f $(DB_CONTAINER)
+
+mail-up:
+	docker run -d --name $(MAIL_CONTAINER) -p $(MAIL_SMTP_PORT):1025 -p $(MAIL_UI_PORT):8025 \
+		axllent/mailpit:v1.27
+	@echo "Mailpit: http://localhost:$(MAIL_UI_PORT)"
+
+mail-down:
+	docker rm -f $(MAIL_CONTAINER)
 
 migrate:
 	uv run alembic upgrade head

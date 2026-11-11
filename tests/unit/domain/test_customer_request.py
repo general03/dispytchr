@@ -15,7 +15,7 @@ def receive(payload: dict[str, object] | None = None) -> CustomerRequest:
     return CustomerRequest.receive(
         id=RequestId(UUID(int=1)),
         contact_id=ContactId(UUID(int=2)),
-        source_id=SourceId("solid-ebook"),
+        source_id=SourceId("example-signup"),
         received_at=NOW,
         payload=payload or {"email": "alice@example.com", "newsletter_consent": True},  # type: ignore[arg-type]
     )
@@ -26,7 +26,7 @@ def test_receive_builds_the_request() -> None:
 
     assert request.id == RequestId(UUID(int=1))
     assert request.contact_id == ContactId(UUID(int=2))
-    assert request.source_id == SourceId("solid-ebook")
+    assert request.source_id == SourceId("example-signup")
     assert request.received_at == NOW
     assert dict(request.payload) == {"email": "alice@example.com", "newsletter_consent": True}
 

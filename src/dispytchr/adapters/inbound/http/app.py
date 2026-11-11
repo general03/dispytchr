@@ -42,7 +42,7 @@ def create_app(
         path_prefix=f"{requests.PREFIX}/",
     )
     # Added last, so outermost: error responses (403, 413, 429...) carry CORS headers
-    # and the landing page can read them.
+    # and browser clients can read them.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins(sources),

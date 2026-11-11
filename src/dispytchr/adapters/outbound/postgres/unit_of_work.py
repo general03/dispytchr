@@ -4,6 +4,7 @@ from typing import Self
 from sqlalchemy import Connection, Engine, RootTransaction
 
 from dispytchr.adapters.outbound.postgres.repositories import (
+    SqlActionAttemptRepository,
     SqlContactRepository,
     SqlCustomerRequestRepository,
 )
@@ -18,6 +19,7 @@ class SqlUnitOfWork:
         self._transaction: RootTransaction | None = None
         self._contacts: SqlContactRepository | None = None
         self._requests: SqlCustomerRequestRepository | None = None
+        self._attempts: SqlActionAttemptRepository | None = None
 
     @property
     def contacts(self) -> SqlContactRepository:
@@ -31,11 +33,18 @@ class SqlUnitOfWork:
             raise RuntimeError("unit of work used outside of its `with` block")
         return self._requests
 
+    @property
+    def attempts(self) -> SqlActionAttemptRepository:
+        if self._attempts is None:
+            raise RuntimeError("unit of work used outside of its `with` block")
+        return self._attempts
+
     def __enter__(self) -> Self:
         self._connection = self._engine.connect()
         self._transaction = self._connection.begin()
         self._contacts = SqlContactRepository(self._connection)
         self._requests = SqlCustomerRequestRepository(self._connection)
+        self._attempts = SqlActionAttemptRepository(self._connection)
         return self
 
     def __exit__(
@@ -52,6 +61,7 @@ class SqlUnitOfWork:
                 self._connection.close()
             self._connection = self._transaction = None
             self._contacts = self._requests = None
+            self._attempts = None
 
     def commit(self) -> None:
         if self._transaction is None:

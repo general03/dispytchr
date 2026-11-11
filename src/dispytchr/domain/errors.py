@@ -22,6 +22,10 @@ class InvalidSource(DomainError):
     pass
 
 
+class InvalidAction(DomainError):
+    pass
+
+
 class UnknownSource(DomainError):
     def __init__(self, source_id: str) -> None:
         super().__init__(f"unknown source: {source_id!r}")

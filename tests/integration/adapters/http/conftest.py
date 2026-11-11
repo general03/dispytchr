@@ -9,11 +9,12 @@ from dispytchr.adapters.inbound.http.settings import HttpSettings
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from tests.unit.fakes import (
+    FakeActionDispatcher,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
     SequentialIds,
-    solid_ebook_source,
+    example_source,
 )
 
 
@@ -24,7 +25,17 @@ def store() -> FakeStore:
 
 @pytest.fixture
 def sources() -> FakeSourceCatalog:
-    return FakeSourceCatalog([solid_ebook_source()])
+    return FakeSourceCatalog([example_source()])
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    return FixedClock()
+
+
+@pytest.fixture
+def dispatcher() -> FakeActionDispatcher:
+    return FakeActionDispatcher()
 
 
 @pytest.fixture
@@ -33,10 +44,20 @@ def settings() -> HttpSettings:
 
 
 @pytest.fixture
-def app(store: FakeStore, sources: FakeSourceCatalog, settings: HttpSettings) -> FastAPI:
+def app(
+    store: FakeStore,
+    sources: FakeSourceCatalog,
+    dispatcher: FakeActionDispatcher,
+    clock: FixedClock,
+    settings: HttpSettings,
+) -> FastAPI:
     ids = SequentialIds()
     capture = CaptureRequest(
-        sources=sources, unit_of_work=store.unit_of_work, clock=FixedClock(), ids=ids
+        sources=sources,
+        unit_of_work=store.unit_of_work,
+        clock=clock,
+        ids=ids,
+        actions=dispatcher,
     )
     return create_app(
         UseCases(capture_request=capture), sources=sources, ids=ids, settings=settings

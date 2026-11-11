@@ -8,15 +8,20 @@ from dispytchr.application.ports.inbound.capture_request import (
 )
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from dispytchr.domain.errors import InvalidEmail, UnknownSource
+from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import ConsentPurpose, Contact
+from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.source import Source
 from tests.unit.fakes import (
+    FakeActionDispatcher,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
     SequentialIds,
     StorageFailure,
-    solid_ebook_source,
+    example_source,
+    welcome_action,
 )
 
 
@@ -31,17 +36,31 @@ def clock() -> FixedClock:
 
 
 @pytest.fixture
-def capture(store: FakeStore, clock: FixedClock) -> CaptureRequestPort:
+def dispatcher() -> FakeActionDispatcher:
+    return FakeActionDispatcher()
+
+
+def capture_for(
+    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher, source: Source
+) -> CaptureRequestPort:
     return CaptureRequest(
-        sources=FakeSourceCatalog([solid_ebook_source()]),
+        sources=FakeSourceCatalog([source]),
         unit_of_work=store.unit_of_work,
         clock=clock,
         ids=SequentialIds(),
+        actions=dispatcher,
     )
 
 
+@pytest.fixture
+def capture(
+    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher
+) -> CaptureRequestPort:
+    return capture_for(store, clock, dispatcher, example_source())
+
+
 def submit(capture: CaptureRequestPort, email: str, consent: bool = False) -> None:
-    capture.execute(IncomingCustomerRequest("solid-ebook", email, newsletter_consent=consent))
+    capture.execute(IncomingCustomerRequest("example-signup", email, newsletter_consent=consent))
 
 
 def only_contact(store: FakeStore) -> Contact:
@@ -52,7 +71,7 @@ def only_contact(store: FakeStore) -> Contact:
 def test_new_contact_is_created_with_its_request(
     capture: CaptureRequestPort, store: FakeStore, clock: FixedClock
 ) -> None:
-    result = capture.execute(IncomingCustomerRequest("solid-ebook", "  Alice@Example.COM "))
+    result = capture.execute(IncomingCustomerRequest("example-signup", "  Alice@Example.COM "))
 
     contact = only_contact(store)
     assert contact.email.value == "alice@example.com"
@@ -60,7 +79,7 @@ def test_new_contact_is_created_with_its_request(
     [request] = store.requests
     assert request.id == result.request_id
     assert request.contact_id == contact.id
-    assert request.source_id == SourceId("solid-ebook")
+    assert request.source_id == SourceId("example-signup")
     assert request.received_at == clock.now()
     assert dict(request.payload) == {
         "email": "  Alice@Example.COM ",
@@ -99,14 +118,14 @@ def test_consent_given_is_recorded_with_its_proof(
     capture: CaptureRequestPort, store: FakeStore, clock: FixedClock
 ) -> None:
     result = capture.execute(
-        IncomingCustomerRequest("solid-ebook", "alice@example.com", newsletter_consent=True)
+        IncomingCustomerRequest("example-signup", "alice@example.com", newsletter_consent=True)
     )
 
     consent = only_contact(store).active_consent(ConsentPurpose.NEWSLETTER)
     assert consent is not None
     [proof] = consent.proofs
     assert proof.request_id == result.request_id
-    assert proof.source_id == SourceId("solid-ebook")
+    assert proof.source_id == SourceId("example-signup")
     assert proof.granted_at == clock.now()
     assert proof.wording_version == "2026-11-v1"
 
@@ -182,3 +201,163 @@ def test_contact_created_concurrently_is_reused(
     contact = only_contact(store)
     assert [r.contact_id for r in store.requests] == [contact.id, contact.id]
     assert contact.active_consent(ConsentPurpose.NEWSLETTER) is not None
+
+
+# Action dispatch
+
+
+@pytest.fixture
+def welcome_capture(
+    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher
+) -> CaptureRequestPort:
+    return capture_for(store, clock, dispatcher, example_source(actions=(welcome_action(),)))
+
+
+def attempts_of(store: FakeStore, request: int) -> list[tuple[str, AttemptOutcome]]:
+    request_id = store.requests[request].id
+    return [(a.action_name, a.outcome) for a in store.attempts if a.request_id == request_id]
+
+
+def test_source_without_action_runs_nothing(
+    capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
+) -> None:
+    result = capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert dispatcher.runs == []
+    assert store.attempts == []
+    assert result.any_failed is False
+
+
+def test_successful_action_is_recorded(
+    welcome_capture: CaptureRequestPort,
+    store: FakeStore,
+    dispatcher: FakeActionDispatcher,
+    clock: FixedClock,
+) -> None:
+    result = welcome_capture.execute(
+        IncomingCustomerRequest("example-signup", "Alice@example.com", newsletter_consent=False)
+    )
+
+    assert dispatcher.runs == [("send-welcome", Email("alice@example.com"))]
+    assert store.attempts == [
+        ActionAttempt.succeeded(result.request_id, "send-welcome", clock.now())
+    ]
+    assert result.any_failed is False
+
+
+def test_failed_action_is_recorded_and_the_capture_kept(
+    welcome_capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
+) -> None:
+    dispatcher.failing = {"send-welcome"}
+
+    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert result.any_failed is True
+    [attempt] = store.attempts
+    assert attempt.outcome is AttemptOutcome.FAILED
+    assert attempt.error_summary == "smtp connection refused"
+    assert store.contact_by_email("alice@example.com") is not None
+    assert [r.id for r in store.requests] == [result.request_id]
+
+
+def test_actions_run_in_order_and_a_failure_does_not_stop_the_next_one(
+    store: FakeStore, clock: FixedClock
+) -> None:
+    dispatcher = FakeActionDispatcher(failing={"first"})
+    actions = (welcome_action("first"), welcome_action("second"))
+    capture = capture_for(store, clock, dispatcher, example_source(actions=actions))
+
+    result = capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert [name for name, _ in dispatcher.runs] == ["first", "second"]
+    assert attempts_of(store, 0) == [
+        ("first", AttemptOutcome.FAILED),
+        ("second", AttemptOutcome.SUCCEEDED),
+    ]
+    assert result.any_failed is True
+
+
+def test_storage_failure_means_no_action(
+    welcome_capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
+) -> None:
+    store.fail_on_add_request = True
+
+    with pytest.raises(StorageFailure):
+        welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert dispatcher.runs == []
+    assert store.attempts == []
+
+
+def test_action_within_its_cooldown_is_skipped(
+    welcome_capture: CaptureRequestPort,
+    store: FakeStore,
+    dispatcher: FakeActionDispatcher,
+    clock: FixedClock,
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    clock.advance(timedelta(minutes=10))
+
+    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "ALICE@example.com"))
+
+    assert len(dispatcher.runs) == 1
+    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SKIPPED)]
+    assert result.any_failed is False
+
+
+def test_cooldown_is_per_contact(
+    welcome_capture: CaptureRequestPort, dispatcher: FakeActionDispatcher
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    submit(welcome_capture, "bob@example.com")
+
+    assert [email.value for _, email in dispatcher.runs] == [
+        "alice@example.com",
+        "bob@example.com",
+    ]
+
+
+def test_skipped_attempt_does_not_extend_the_cooldown(
+    welcome_capture: CaptureRequestPort, dispatcher: FakeActionDispatcher, clock: FixedClock
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    clock.advance(timedelta(minutes=50))
+    submit(welcome_capture, "alice@example.com")
+    clock.advance(timedelta(minutes=20))
+
+    submit(welcome_capture, "alice@example.com")
+
+    assert len(dispatcher.runs) == 2
+
+
+def test_action_is_sent_again_after_the_cooldown(
+    welcome_capture: CaptureRequestPort,
+    store: FakeStore,
+    dispatcher: FakeActionDispatcher,
+    clock: FixedClock,
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    clock.advance(timedelta(hours=2))
+
+    submit(welcome_capture, "alice@example.com")
+
+    assert len(dispatcher.runs) == 2
+    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SUCCEEDED)]
+
+
+def test_action_is_sent_again_after_a_failed_attempt(
+    welcome_capture: CaptureRequestPort,
+    store: FakeStore,
+    dispatcher: FakeActionDispatcher,
+    clock: FixedClock,
+) -> None:
+    dispatcher.failing = {"send-welcome"}
+    submit(welcome_capture, "alice@example.com")
+    dispatcher.failing = set()
+    clock.advance(timedelta(minutes=1))
+
+    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert len(dispatcher.runs) == 2
+    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SUCCEEDED)]
+    assert result.any_failed is False

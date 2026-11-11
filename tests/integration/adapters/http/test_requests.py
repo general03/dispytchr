@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import timedelta
 from ipaddress import ip_network
 from uuid import UUID
 
@@ -7,15 +8,25 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dispytchr.adapters.inbound.http.settings import HttpSettings
+from dispytchr.domain.model.action_attempt import AttemptOutcome
 from dispytchr.domain.model.contact import ConsentPurpose
 from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.source import RateLimit
-from tests.unit.fakes import SOLID_EBOOK_ORIGIN, FakeSourceCatalog, FakeStore, solid_ebook_source
+from tests.unit.fakes import (
+    EXAMPLE_ORIGIN,
+    FakeActionDispatcher,
+    FakeSourceCatalog,
+    FakeStore,
+    FixedClock,
+    example_source,
+    welcome_action,
+)
 
 pytestmark = pytest.mark.integration
 
-URL = "/sources/solid-ebook/requests"
-ALLOWED = {"Origin": SOLID_EBOOK_ORIGIN}
+URL = "/sources/example-signup/requests"
+ALLOWED = {"Origin": EXAMPLE_ORIGIN}
+ALICE = {"email": "alice@example.com"}
 
 
 def assert_nothing_stored(store: FakeStore) -> None:
@@ -36,7 +47,7 @@ def test_valid_submission(client: TestClient, store: FakeStore) -> None:
     request_id = UUID(response.json()["request_id"])
     [request] = store.requests
     assert request.id.value == request_id
-    assert request.source_id == SourceId("solid-ebook")
+    assert request.source_id == SourceId("example-signup")
     contact = store.contact_by_email("alice@example.com")
     assert contact is not None
     consent = contact.active_consent(ConsentPurpose.NEWSLETTER)
@@ -105,7 +116,7 @@ def test_oversized_body(client: TestClient, store: FakeStore) -> None:
 
     assert response.status_code == 413
     assert response.json() == {"detail": "request body larger than 4096 bytes"}
-    assert response.headers["access-control-allow-origin"] == SOLID_EBOOK_ORIGIN
+    assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
     assert_nothing_stored(store)
 
 
@@ -138,6 +149,69 @@ def test_body_at_the_limit_is_accepted(client: TestClient) -> None:
     assert response.status_code == 201
 
 
+class TestActions:
+    @pytest.fixture
+    def sources(self) -> FakeSourceCatalog:
+        return FakeSourceCatalog([example_source(actions=(welcome_action(),))])
+
+    def test_every_action_succeeds(
+        self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
+    ) -> None:
+        response = client.post(URL, json=ALICE, headers=ALLOWED)
+
+        assert response.status_code == 201
+        assert set(response.json()) == {"request_id"}
+        assert [name for name, _ in dispatcher.runs] == ["send-welcome"]
+        assert [a.outcome for a in store.attempts] == [AttemptOutcome.SUCCEEDED]
+
+    def test_action_skipped_by_its_cooldown_answers_like_a_success(
+        self,
+        client: TestClient,
+        store: FakeStore,
+        dispatcher: FakeActionDispatcher,
+        clock: FixedClock,
+    ) -> None:
+        sent = client.post(URL, json=ALICE, headers=ALLOWED)
+        clock.advance(timedelta(minutes=10))
+
+        skipped = client.post(URL, json=ALICE, headers=ALLOWED)
+
+        assert sent.status_code == skipped.status_code == 201
+        assert set(skipped.json()) == set(sent.json()) == {"request_id"}
+        assert len(dispatcher.runs) == 1
+        assert [a.outcome for a in store.attempts] == [
+            AttemptOutcome.SUCCEEDED,
+            AttemptOutcome.SKIPPED,
+        ]
+
+    def test_action_failure_answers_503_and_keeps_the_capture(
+        self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
+    ) -> None:
+        dispatcher.failing = {"send-welcome"}
+
+        response = client.post(URL, json=ALICE, headers=ALLOWED)
+
+        assert response.status_code == 503
+        body = response.json()
+        assert set(body) == {"detail", "request_id"}
+        assert body["detail"]
+        [request] = store.requests
+        assert UUID(body["request_id"]) == request.id.value
+        assert store.contact_by_email("alice@example.com") is not None
+        assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
+
+    def test_honeypot_runs_no_action(
+        self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
+    ) -> None:
+        response = client.post(
+            URL, json={"email": "bot@example.com", "website": "http://spam"}, headers=ALLOWED
+        )
+
+        assert response.status_code == 201
+        assert dispatcher.runs == []
+        assert_nothing_stored(store)
+
+
 # Origin restriction for public sources
 
 
@@ -145,7 +219,7 @@ def test_allowed_origin(client: TestClient) -> None:
     response = client.post(URL, json={"email": "alice@example.com"}, headers=ALLOWED)
 
     assert response.status_code == 201
-    assert response.headers["access-control-allow-origin"] == SOLID_EBOOK_ORIGIN
+    assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
 
 
 def test_foreign_origin(client: TestClient, store: FakeStore) -> None:
@@ -177,7 +251,7 @@ def test_preflight(client: TestClient) -> None:
     )
 
     assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == SOLID_EBOOK_ORIGIN
+    assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
     assert "POST" in response.headers["access-control-allow-methods"]
     assert "content-type" in response.headers["access-control-allow-headers"].lower()
 
@@ -195,9 +269,7 @@ def test_preflight_from_foreign_origin_is_refused(client: TestClient) -> None:
 class TestExtraOrigin:
     @pytest.fixture
     def sources(self) -> FakeSourceCatalog:
-        return FakeSourceCatalog(
-            [solid_ebook_source().with_extra_origins(["http://localhost:8080"])]
-        )
+        return FakeSourceCatalog([example_source().with_extra_origins(["http://localhost:8080"])])
 
     def test_extra_origin_is_accepted(self, client: TestClient) -> None:
         local = {"Origin": "http://localhost:8080"}
@@ -229,7 +301,7 @@ def test_over_the_limit(client: TestClient, store: FakeStore) -> None:
 
     assert response.status_code == 429
     assert 1 <= int(response.headers["retry-after"]) <= 600
-    assert response.headers["access-control-allow-origin"] == SOLID_EBOOK_ORIGIN
+    assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
     assert len(store.requests) == 5
     assert store.contact_by_email("user6@example.com") is None
 
@@ -237,7 +309,7 @@ def test_over_the_limit(client: TestClient, store: FakeStore) -> None:
 class TestConfigurableLimit:
     @pytest.fixture
     def sources(self) -> FakeSourceCatalog:
-        return FakeSourceCatalog([solid_ebook_source(RateLimit(max_requests=2, window_seconds=60))])
+        return FakeSourceCatalog([example_source(RateLimit(max_requests=2, window_seconds=60))])
 
     def test_limit_is_per_source(self, client: TestClient) -> None:
         codes = [
@@ -307,14 +379,18 @@ def test_honeypot_is_excluded_from_the_payload(client: TestClient, store: FakeSt
 
 def test_openapi_documents_every_status(client: TestClient) -> None:
     operation = client.get("/openapi.json").json()["paths"][
-        URL.replace("solid-ebook", "{source_id}")
+        URL.replace("example-signup", "{source_id}")
     ]["post"]
 
-    assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429"}
-    error_ref = "#/components/schemas/ErrorResponse"
+    assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429", "503"}
+
+    def schema(status: str) -> object:
+        return operation["responses"][status]["content"]["application/json"]["schema"]
+
     for status in ("403", "404", "413", "422", "429"):
-        schema = operation["responses"][status]["content"]["application/json"]["schema"]
-        assert schema == {"$ref": error_ref}
+        assert schema(status) == {"$ref": "#/components/schemas/ErrorResponse"}
+    assert schema("201") == {"$ref": "#/components/schemas/SubmissionResponse"}
+    assert schema("503") == {"$ref": "#/components/schemas/SubmissionFailedResponse"}
     assert operation["requestBody"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SubmissionRequest"
     }

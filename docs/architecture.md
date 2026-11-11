@@ -13,6 +13,7 @@ plug in from the outside through explicit contracts.
         │        ▼                                   │             │
         │  ┌──────────────────── application ───────────────────┐  │
         │  │ ports.inbound ◄── use_cases ──► ports.outbound     │  │
+        │  │                      │      services ──┘           │  │
         │  │                      │                             │  │
         │  │              ┌─────── domain ───────┐              │  │
         │  │              │ model · services ·   │              │  │
@@ -26,7 +27,7 @@ plug in from the outside through explicit contracts.
 | Layer | Responsibility | May import |
 |-------|----------------|------------|
 | `domain` | Entities, value objects, business rules, domain errors | stdlib, `domain` |
-| `application` | Use cases; inbound ports (offered) and outbound ports (needed) | stdlib, `domain`, `application` |
+| `application` | Use cases; inbound ports (offered) and outbound ports (needed); application services (`services/`, see [Application services](#application-services)) | stdlib, `domain`, `application` |
 | `adapters.inbound` | Translate an external stimulus (HTTP request) into a call to an inbound port | everything except the composition root and `adapters.outbound` |
 | `adapters.outbound` | Implement an outbound port with a concrete technology | everything except the composition root and `adapters.inbound` |
 | `bootstrap`, `asgi` | Composition root: build use cases with their adapters, then the FastAPI app | everything |
@@ -65,7 +66,7 @@ it uses the network.
 | Who starts the call | the outside world | the application |
 | Role | **trigger** a use case | **provide** something a use case needs |
 | Link to the port | **calls** an inbound port | **implements** an outbound port |
-| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SystemClock`, `UuidV7Generator` |
+| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator` |
 
 `UuidV7Generator` is outbound because the use case asks for an id
 (`self._ids.new_id()`): the application has a need, declares it as the `IdGenerator`
@@ -83,9 +84,14 @@ Something has to choose which implementation is plugged into each port. That is 
 of the **composition root**, which sits outside the hexagon:
 
 - `bootstrap.py` instantiates the concrete adapters (`InMemorySourceCatalog`,
-  `SqlUnitOfWorkFactory`, `SystemClock`, `UuidV7Generator`) and injects them into the use
-  cases. `asgi.py` builds the FastAPI app from it. Both may import any module.
-- `settings.py` and `sources.py` are configuration read by `bootstrap.py` only.
+  `SqlUnitOfWorkFactory`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator`), loads the
+  email templates and the sources, builds the `EmailActionExecutor` and injects them into
+  the use cases. `asgi.py` builds the FastAPI app from it. Both may import any module.
+- `settings.py` is configuration read by `bootstrap.py` only. The sources come from the
+  module named by `DISPYTCHR_SOURCES_MODULE`, loaded by the outbound adapter
+  `in_memory/sources_module.load_sources` (like `email/templates.load_templates` for the
+  templates); `sources.py` is the example used by `make dev`. Your own sources module lives
+  outside the repository.
 
 The rule is one-way: the composition root knows every layer, and **no layer imports the
 composition root**. Concrete choices therefore live in a single place: swapping the
@@ -121,21 +127,52 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `Timestamp` | value object | Wraps a timezone-aware `datetime` (raises `InvalidTimestamp` otherwise); ordered, compared by instant. Every moment of the model (`first_seen_at`, `granted_at`, `received_at`) and `Clock.now()` use it. |
 | `Contact` | aggregate | One per normalized email. Owns its consents: at most one active `Consent` per purpose, each holding the `ConsentProof`s (timestamp, source, request, wording version) that granted or renewed it. Unticking the box never withdraws a consent. |
 | `CustomerRequest` | aggregate | One per submission, immutable: source, reception time, contact, submitted payload (honeypot excluded). |
-| `Source`, `RateLimit` | value objects | Kind (`public`), allowed origins, consent wording version, rate limit. Validated on construction (`InvalidSource`). |
+| `Source`, `RateLimit` | value objects | Kind (`public`), allowed origins, consent wording version, rate limit, actions. Validated on construction (`InvalidSource`). |
+| `EmailAction` (the only `Action` so far) | value object | Name, template, parameters (e.g. `link_url`) and cooldown. Raises `InvalidAction`. |
+| `DeclaredSources` | value object | All the served sources, checked as a whole: unique identifiers, and action names unique across sources (the cooldown looks attempts up by action name). Used by every `SourceCatalog`, fakes included. |
+| `DispatchPolicy` | value object | `Source.dispatch_policy`: the source's actions, in the order they run; names are unique within a source. |
+| `ActionAttempt`, `AttemptOutcome` | value objects | One run of an action for a request: `succeeded`, `failed` (with an error summary) or `skipped`. Holds no address and no message body. `is_within_cooldown(cooldown, now)` is the cooldown rule: only a success starts a cooldown. |
 
 ## Ports
 
 | Port | Direction | Implemented by |
 |------|-----------|----------------|
 | `CaptureRequestPort` (`IncomingCustomerRequest` → `CaptureResult`) | inbound | `CaptureRequest` use case |
-| `SourceCatalog` | outbound | `adapters/outbound/in_memory.InMemorySourceCatalog` (built from `sources.SOURCES` plus `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`) |
-| `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
+| `SourceCatalog` | outbound | `adapters/outbound/in_memory.InMemorySourceCatalog` (built from the `SOURCES` of `DISPYTCHR_SOURCES_MODULE`, loaded by `load_sources`, plus `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`) |
+| `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `attempts: ActionAttemptRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
+| `ActionDispatcher` (raises `ActionFailed`) | outbound | `application/services.EmailActionExecutor` |
+| `EmailSender` (`OutgoingEmail`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
 | `Clock` | outbound | `adapters/outbound/system.SystemClock` |
 | `IdGenerator` | outbound | `adapters/outbound/system.UuidV7Generator` |
 
 A unit of work is one transaction: nothing is persisted unless `commit()` is called
 inside its `with` block. Use cases run in FastAPI's threadpool, so they receive a
 factory and build one unit of work per execution.
+
+## Application services
+
+`application/services/` holds the logic that a use case needs but that is neither a
+business rule (domain) nor a technology (adapter). Today it is how an email action becomes
+an email:
+
+| Service | Role |
+|---------|------|
+| `EmailActionExecutor` | Implements the `ActionDispatcher` port on top of the `EmailSender` port: finds the action's template, fills it with the action's parameters, addresses it to the contact and hands the `OutgoingEmail` to the sender. It checks every declared action when built (known template, every placeholder given), so a broken declaration stops the start-up instead of failing on a visitor's request. |
+| `EmailTemplate` | Subject and bodies of an email with `$name` placeholders. Escapes the values in the HTML body only. |
+
+Why not elsewhere:
+
+- **Not a use case**: nobody calls it from outside. `CaptureRequest` only knows the
+  `ActionDispatcher` port and does not care how an action runs.
+- **Not an adapter**: choosing the template and filling it uses no technology (stdlib
+  `string.Template` only) and stays the same whatever sends the email. The SMTP adapter
+  only delivers an `OutgoingEmail` that is already built; reading the template files is
+  the job of `adapters/outbound/email/templates.py`.
+- **Not the domain**: rendering a message is not a business rule. The domain only knows
+  that a source declares an `EmailAction` with a template name and parameters.
+
+An application service follows the same rules as a use case: stdlib, `domain` and
+`application` only, its ports injected by `bootstrap.py`, unit tests with fakes.
 
 ## Capture flow
 
@@ -154,7 +191,29 @@ CaptureRequest.execute(IncomingCustomerRequest)
        contact.record_newsletter_consent(proof)      only if consent was given
        request = CustomerRequest.receive(...)
        uow.contacts.save(contact); uow.requests.add(request); uow.commit()
+  └─ for action in source.dispatch_policy.actions:          (only once the capture is committed)
+       last = uow.attempts.last_success(contact.id, action.name)
+       last within action.cooldown → ActionAttempt.skipped
+       else ActionDispatcher.run(action, contact)            outside any transaction
+            ActionFailed → ActionAttempt.failed(summary)     the next action still runs
+       with unit_of_work() as uow: uow.attempts.add(attempt); uow.commit()
+  returns CaptureResult(request_id, any_failed)
+
+router: any_failed → raise SubmissionFailed, turned by errors.py into
+        503 SubmissionFailedResponse {detail, request_id}; else 201 SubmissionResponse
 ```
+
+`EmailActionExecutor` renders the action's template (`string.Template`, values
+HTML-escaped in the HTML part) and calls `EmailSender`; it turns `EmailNotSent` into
+`ActionFailed`. When built, it checks every action of every source: an unknown template,
+or a placeholder without a parameter, raises `InvalidSource` naming the source and the
+action, so the application does not start. Templates are loaded from the directory named
+by `DISPYTCHR_TEMPLATES_DIR` with `load_templates()` (the example lives in
+`adapters/outbound/email/templates/`).
+
+Actions run synchronously, during the HTTP request: SMTP latency (bounded by
+`DISPYTCHR_SMTP_TIMEOUT`) is on the visitor's request. A resubmission is a new request
+and retries every action, within the limits of the cooldown.
 
 HTTP protections (origin, CORS, rate limit, honeypot, body size) are concerns of the
 inbound adapter, not business rules. The rate limiter is in memory, so the API runs as a
@@ -170,6 +229,9 @@ Core (no ORM, see [ADR 0003](adr/0003-postgresql-sqlalchemy-core.md)):
 - `consents(id, contact_id, purpose, granted_at, source_id, request_id, wording_version)`:
   one row per proof; `request_id` references `customer_requests` with a deferred
   constraint, checked at commit.
+- `action_attempts(request_id, action_name, attempted_at, outcome, error_summary)`:
+  primary key `(request_id, action_name)`. No address: `last_success` reaches the
+  contact by joining `customer_requests`.
 
 Inside the adapter, each module has one job:
 
@@ -190,7 +252,8 @@ An integration test checks that they match the table definitions.
 adapters/inbound/http/
 ├── app.py            # create_app(use_cases, sources=, ids=, settings=) -> FastAPI
 ├── dependencies.py   # HttpContext (stored in app.state), ContextDep, UseCasesDep, SourcesDep, IdsDep, SettingsDep, RateLimiterDep, ProtectedSourceDep
-├── errors.py         # DomainError -> HTTP response (UnknownSource 404, others 422)
+├── errors.py         # DomainError -> HTTP response (UnknownSource 404, others 422);
+│                     # SubmissionFailed (an action failed) -> 503 SubmissionFailedResponse
 ├── protection.py     # body size limit, client IP behind proxies, rate limiter
 ├── settings.py       # HttpSettings (trusted proxies, body limit)
 ├── routers/          # one APIRouter per resource
@@ -217,7 +280,7 @@ adapters/inbound/http/
 | Suite | Target | Doubles |
 |-------|--------|---------|
 | `tests/unit` | domain, use cases | in-memory fakes implementing outbound ports (`tests/unit/fakes.py`) |
-| `tests/integration` | adapters | `fastapi.testclient.TestClient` over `create_app(fakes)`; PostgreSQL in a container (testcontainers, needs Docker) for the storage adapter |
+| `tests/integration` | adapters | `fastapi.testclient.TestClient` over `create_app(fakes)`; PostgreSQL and Mailpit in containers (testcontainers, needs Docker) for the storage and SMTP adapters |
 | `tests/architecture` | dependency rule | static analysis of imports with `ast` |
 
 ## Adding a feature — typical flow
@@ -231,8 +294,10 @@ adapters/inbound/http/
 6. Add the router and its schemas in `adapters/inbound/http/`, include it in `create_app`.
 7. Wire everything in `bootstrap.py`.
 
-To add a request source sharing the browser payload, declare it in
-`src/dispytchr/sources.py`. A source with a provider-specific payload (webhook) gets its
+To add a request source sharing the browser payload, declare it in your sources module
+(`DISPYTCHR_SOURCES_MODULE`, see `src/dispytchr/sources.py` for an example). To send
+another email after a capture, add an `EmailAction` to the source's `actions` and its
+template files in your templates directory (`DISPYTCHR_TEMPLATES_DIR`). A source with a provider-specific payload (webhook) gets its
 own inbound adapter.
 
 Decisions are recorded as ADRs in [`docs/adr/`](adr/).

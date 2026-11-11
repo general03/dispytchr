@@ -2,6 +2,7 @@ from collections.abc import Callable, Sequence
 from types import TracebackType
 from typing import Protocol, Self
 
+from dispytchr.domain.model.action_attempt import ActionAttempt
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
@@ -31,6 +32,14 @@ class CustomerRequestRepository(Protocol):
         ...
 
 
+class ActionAttemptRepository(Protocol):
+    def add(self, attempt: ActionAttempt) -> None: ...
+
+    def last_success(self, contact_id: ContactId, action_name: str) -> ActionAttempt | None:
+        """Latest `succeeded` attempt of the action, over all requests of the contact."""
+        ...
+
+
 class UnitOfWork(Protocol):
     """One atomic transaction over the knowledge base.
 
@@ -43,6 +52,9 @@ class UnitOfWork(Protocol):
 
     @property
     def requests(self) -> CustomerRequestRepository: ...
+
+    @property
+    def attempts(self) -> ActionAttemptRepository: ...
 
     def __enter__(self) -> Self: ...
 

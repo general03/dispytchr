@@ -1,7 +1,7 @@
 ## Why
 
-The SOLID ebook landing page (https://les-principes-solid-en-python.fr) sends visitor
-emails straight to Mailchimp through a JSONP call. The contact list therefore lives in a
+A web form (https://www.example.org) sends visitor
+emails straight to a third-party mailing tool. The contact list therefore lives in a
 third-party tool, consent is bundled with the download (no checkbox, footer says signing
 up means accepting emails), and there is no record of who asked for what and when.
 
@@ -14,7 +14,7 @@ then triggers follow-up actions (next change: `add-action-dispatch`).
 - New public endpoint `POST /sources/{source_id}/requests` accepting
   `{"email", "newsletter_consent", "website"}` from a browser.
 - Sources are declared in Python (`src/dispytchr/sources.py`, type-checked by mypy) and
-  served by a single generic route; the first one is `solid-ebook`, of kind `public`
+  served by a single generic route; the first one is `example-signup`, of kind `public`
   (called from a browser, no secret).
 - Protection of public sources: `Origin` allowlist (CORS + server-side check), per-IP
   rate limiting, honeypot field `website`.
@@ -48,10 +48,10 @@ None (first change).
   PostgreSQL adapter; `alembic` for migrations; dev: `testcontainers[postgres]` for
   integration tests. Justified in design.md.
 - **GDPR**: we start storing emails and newsletter consents. Consent is opt-in only
-  (checkbox unchecked by default on the landing page), recorded with purpose, timestamp,
+  (checkbox unchecked by default on the form), recorded with purpose, timestamp,
   source, request and wording version. IP addresses are used in memory for rate limiting
   and never persisted.
-- **Out of scope**: sending the ebook and any other action (`add-action-dispatch`);
+- **Out of scope**: sending emails and any other action (`add-action-dispatch`);
   webhook sources with secret authentication and payload mapping; `Idempotency-Key`;
-  Mailchimp import (`add-contact-import`); Substack sync; data retention policy and
-  erasure endpoint; the landing page cutover (done after `add-action-dispatch`).
+  contact import (`add-contact-import`); data retention policy and
+  erasure endpoint; switching existing forms over to dispytchr.

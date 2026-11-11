@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import Consent, ConsentProof, ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
@@ -73,6 +74,26 @@ def request_from_row(row: Row) -> CustomerRequest:
         source_id=SourceId(row["source_id"]),
         received_at=Timestamp(row["received_at"]),
         payload=row["payload"],
+    )
+
+
+def attempt_to_row(attempt: ActionAttempt) -> dict[str, Any]:
+    return {
+        "request_id": attempt.request_id.value,
+        "action_name": attempt.action_name,
+        "attempted_at": attempt.attempted_at.value,
+        "outcome": attempt.outcome.value,
+        "error_summary": attempt.error_summary,
+    }
+
+
+def attempt_from_row(row: Row) -> ActionAttempt:
+    return ActionAttempt(
+        request_id=RequestId(row["request_id"]),
+        action_name=row["action_name"],
+        attempted_at=Timestamp(row["attempted_at"]),
+        outcome=AttemptOutcome(row["outcome"]),
+        error_summary=row["error_summary"],
     )
 
 

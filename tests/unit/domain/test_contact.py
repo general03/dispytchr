@@ -10,7 +10,7 @@ from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, 
 from dispytchr.domain.model.timestamp import Timestamp
 
 NOW = Timestamp(datetime(2026, 11, 9, 12, 0, tzinfo=UTC))
-SOURCE = SourceId("solid-ebook")
+SOURCE = SourceId("example-signup")
 
 
 def uuid(n: int) -> UUID:

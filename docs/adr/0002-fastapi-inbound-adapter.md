@@ -6,7 +6,7 @@
 ## Context
 
 Customer requests arrive over HTTP (browser forms first, webhooks later). The HTTP layer
-needs request validation, a documented contract that callers (the landing page) can rely
+needs request validation, a documented contract that callers (web pages with a form) can rely
 on, CORS, and a test client. It must stay an adapter: business rules may not depend on
 it (ADR 0001).
 

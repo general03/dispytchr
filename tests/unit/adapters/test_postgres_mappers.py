@@ -1,13 +1,18 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import pytest
+
 from dispytchr.adapters.outbound.postgres.mappers import (
+    attempt_from_row,
+    attempt_to_row,
     consent_rows,
     contact_from_rows,
     contact_to_row,
     request_from_row,
     request_to_row,
 )
+from dispytchr.domain.model.action_attempt import ActionAttempt
 from dispytchr.domain.model.contact import ConsentProof, ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
@@ -15,7 +20,7 @@ from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, 
 from dispytchr.domain.model.timestamp import Timestamp
 
 NOW = Timestamp(datetime(2026, 11, 9, 12, 0, tzinfo=UTC))
-SOURCE = SourceId("solid-ebook")
+SOURCE = SourceId("example-signup")
 
 
 def proof(n: int, at: Timestamp = NOW) -> ConsentProof:
@@ -59,3 +64,19 @@ def test_request_round_trips() -> None:
 
     assert row["payload"] == {"email": "Alice@example.com", "newsletter_consent": True}
     assert request_from_row(row) == request
+
+
+@pytest.mark.parametrize(
+    "attempt",
+    [
+        ActionAttempt.succeeded(RequestId(UUID(int=100)), "send-welcome", NOW),
+        ActionAttempt.failed(RequestId(UUID(int=100)), "send-welcome", NOW, "smtp timeout"),
+        ActionAttempt.skipped(RequestId(UUID(int=100)), "send-welcome", NOW),
+    ],
+    ids=["succeeded", "failed", "skipped"],
+)
+def test_attempt_round_trips(attempt: ActionAttempt) -> None:
+    row = attempt_to_row(attempt)
+
+    assert set(row) == {"request_id", "action_name", "attempted_at", "outcome", "error_summary"}
+    assert attempt_from_row(row) == attempt

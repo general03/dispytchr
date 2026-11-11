@@ -1,20 +1,34 @@
-"""Request sources served by dispytchr.
+"""Example request sources, served by `make dev`.
 
-Configuration as code: checked by mypy, validated by the value objects when this module
-is imported, and by `InMemorySourceCatalog` (duplicate ids) when the catalog is built.
-Imported only by `bootstrap.py`. Environment-specific origins come from
-`DISPYTCHR_EXTRA_ALLOWED_ORIGINS`, not from here.
+Copy this module outside dispytchr, declare your own sources in it, and point
+`DISPYTCHR_SOURCES_MODULE` to it (any importable module with a `SOURCES` tuple).
+Configuration as code: checked by mypy, validated by the value objects when the module
+is imported, then by `DeclaredSources` (duplicate ids, shared action names) and
+`EmailActionExecutor` (templates and their parameters) when the application starts.
+Environment-specific origins come from `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`, not from here.
+When the wording of a consent checkbox changes, bump its `consent_wording_version`.
 """
 
+from datetime import timedelta
+
+from dispytchr.domain.model.action import EmailAction
 from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.source import RateLimit, Source, SourceKind
 
 SOURCES: tuple[Source, ...] = (
     Source(
-        id=SourceId("solid-ebook"),
+        id=SourceId("example-signup"),
         kind=SourceKind.PUBLIC,
-        allowed_origins=("https://les-principes-solid-en-python.fr",),
-        consent_wording_version="2026-11-v1",
+        allowed_origins=("https://www.example.org",),
+        consent_wording_version="v1",
         rate_limit=RateLimit(max_requests=5, window_seconds=600),
+        actions=(
+            EmailAction(
+                name="send-welcome",
+                template="welcome",
+                cooldown=timedelta(hours=1),
+                parameters={"link_url": "https://www.example.org/welcome"},
+            ),
+        ),
     ),
 )

@@ -1,12 +1,20 @@
+import sys
+from collections.abc import Iterator
 from ipaddress import ip_network
+from pathlib import Path
+
+import pytest
 
 import dispytchr
+from dispytchr.adapters.outbound.email.templates import EXAMPLE_TEMPLATES_DIR
 from dispytchr.application.use_cases import UseCases
 from dispytchr.bootstrap import Application, bootstrap
-from dispytchr.domain.errors import DomainError
-from dispytchr.settings import Settings
+from dispytchr.domain.errors import DomainError, InvalidSource
+from dispytchr.settings import Settings, SmtpSettings
 
 DATABASE_URL = "postgresql+psycopg://u:p@db:5432/d"
+SMTP = SmtpSettings(host="localhost", sender="hello@sender.example")
+EXAMPLE_SOURCES = "dispytchr.sources"
 
 
 def test_version_is_exposed() -> None:
@@ -15,11 +23,18 @@ def test_version_is_exposed() -> None:
 
 
 def test_bootstrap_builds_use_cases() -> None:
-    application = bootstrap(Settings(database_url=DATABASE_URL))
+    application = bootstrap(
+        Settings(
+            database_url=DATABASE_URL,
+            smtp=SMTP,
+            sources_module=EXAMPLE_SOURCES,
+            templates_dir=str(EXAMPLE_TEMPLATES_DIR),
+        )
+    )
 
     assert isinstance(application, Application)
     assert isinstance(application.use_cases, UseCases)
-    assert application.sources.get("solid-ebook")
+    assert application.sources.get("example-signup")
 
 
 def test_domain_error_is_an_exception() -> None:
@@ -30,10 +45,75 @@ def test_extra_origins_reach_the_catalog_and_http_settings() -> None:
     application = bootstrap(
         Settings(
             database_url=DATABASE_URL,
+            smtp=SMTP,
+            sources_module=EXAMPLE_SOURCES,
+            templates_dir=str(EXAMPLE_TEMPLATES_DIR),
             extra_allowed_origins=("http://localhost:8080",),
             trusted_proxies=(ip_network("127.0.0.1"),),
         )
     )
 
-    assert application.sources.get("solid-ebook").allows_origin("http://localhost:8080")
+    assert application.sources.get("example-signup").allows_origin("http://localhost:8080")
     assert application.http.trusted_proxies == (ip_network("127.0.0.1"),)
+
+
+OWN_SOURCES = """
+from datetime import timedelta
+
+from dispytchr.domain.model.action import EmailAction
+from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.source import Source, SourceKind
+
+SOURCES = (
+    Source(
+        id=SourceId("my-form"),
+        kind=SourceKind.PUBLIC,
+        allowed_origins=("https://my.example",),
+        consent_wording_version="v1",
+        actions=(EmailAction("send-hello", "hello", timedelta(hours=1), {"name": "Ada"}),),
+    ),
+)
+"""
+
+
+@pytest.fixture
+def own_config(tmp_path: Path) -> Iterator[Path]:
+    """A package `my_config` outside dispytchr, with sources and templates of its own."""
+    package = tmp_path / "my_config"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "sources.py").write_text(OWN_SOURCES, encoding="utf-8")
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "hello.txt").write_text("Subject: Hi $name\n\nHello $name\n", encoding="utf-8")
+    (templates / "hello.html").write_text("<p>Hello $name</p>", encoding="utf-8")
+    sys.path.insert(0, str(tmp_path))
+    yield templates
+    sys.path.remove(str(tmp_path))
+    for name in [m for m in sys.modules if m == "my_config" or m.startswith("my_config.")]:
+        del sys.modules[name]
+
+
+def test_bootstrap_serves_own_sources_with_own_templates(own_config: Path) -> None:
+    application = bootstrap(
+        Settings(
+            database_url=DATABASE_URL,
+            smtp=SMTP,
+            sources_module="my_config.sources",
+            templates_dir=str(own_config),
+        )
+    )
+
+    assert [s.id.value for s in application.sources.all()] == ["my-form"]
+
+
+def test_own_sources_without_their_templates_stop_the_application(own_config: Path) -> None:
+    settings = Settings(
+        database_url=DATABASE_URL,
+        smtp=SMTP,
+        sources_module="my_config.sources",
+        templates_dir=str(EXAMPLE_TEMPLATES_DIR),
+    )
+
+    with pytest.raises(InvalidSource, match=r"my-form.*send-hello.*'hello'"):
+        bootstrap(settings)

@@ -18,12 +18,14 @@ def test_identifiers_of_different_kinds_are_not_equal() -> None:
     assert ContactId(SOME_UUID) != RequestId(SOME_UUID)  # type: ignore[comparison-overlap]
 
 
-@pytest.mark.parametrize("value", ["solid-ebook", "a", "event-2026", "42"])
+@pytest.mark.parametrize("value", ["example-signup", "a", "event-2026", "42"])
 def test_valid_source_id(value: str) -> None:
     assert str(SourceId(value)) == value
 
 
-@pytest.mark.parametrize("value", ["", "Solid-Ebook", "solid_ebook", "solid ebook", "solid/ebook"])
+@pytest.mark.parametrize(
+    "value", ["", "Example-Signup", "example_signup", "example signup", "example/signup"]
+)
 def test_invalid_source_id_names_the_identifier(value: str) -> None:
     with pytest.raises(InvalidIdentifier) as excinfo:
         SourceId(value)

@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import dispytchr
+from dispytchr.adapters.outbound.email.templates import EXAMPLE_TEMPLATES_DIR
 
 pytestmark = pytest.mark.integration
 
@@ -22,8 +23,12 @@ def test_openapi_schema_is_served(client: TestClient) -> None:
 
 
 def test_asgi_entrypoint_exposes_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The engine does not connect until first used, so any well-formed URL will do.
+    # Neither the engine nor the SMTP sender connects until first used.
     monkeypatch.setenv("DISPYTCHR_DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/d")
+    monkeypatch.setenv("DISPYTCHR_SMTP_HOST", "localhost")
+    monkeypatch.setenv("DISPYTCHR_SMTP_FROM", "hello@sender.example")
+    monkeypatch.setenv("DISPYTCHR_SOURCES_MODULE", "dispytchr.sources")
+    monkeypatch.setenv("DISPYTCHR_TEMPLATES_DIR", str(EXAMPLE_TEMPLATES_DIR))
     from dispytchr.asgi import app
 
     assert isinstance(app, FastAPI)

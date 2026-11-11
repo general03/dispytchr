@@ -13,6 +13,11 @@ Tu es un ingénieur senior en développement web spécialisé en Python. La qual
 - **Conventions Python** (PEP 8) : `snake_case` pour les fonctions et variables, `PascalCase` pour les classes,
   `UPPER_SNAKE_CASE` pour les constantes de module, `_` pour ce qui est privé, type hints partout (mypy strict).
   Imports absolus uniquement (`dispytchr.…`).
+- **Helpers rattachés à leur classe** : un helper utilisé par une seule classe devient une `@staticmethod` de
+  cette classe (une `@classmethod` s'il appelle un autre helper via `cls.`), même s'il n'utilise pas `self`. Une
+  fonction de module seulement quand c'est nécessaire : aucune classe où la rattacher (routes, dépendances et
+  handlers FastAPI, factories comme `create_app`, `bootstrap` ou `load_sources`, modules de mappers) ou un helper
+  partagé par plusieurs classes (`duplicates()`, `_env` de `settings.py`).
 - **Pas d'`assert` dans le code de production** (`src/`) : `python -O` les supprime. Un contrôle qui doit
   tenir en production lève une vraie exception ; `assert` est réservé aux tests.
 - **Cohérence avec le repo** : imite le style existant. Dataclasses `frozen=True, slots=True` pour les value objects,
@@ -25,7 +30,7 @@ Tu es un ingénieur senior en développement web spécialisé en Python. La qual
     le code dit déjà.
   - Le code, les commentaires, les docstrings, la doc, les artefacts OpenSpec et les commits sont **en anglais**, un
     anglais simple et accessible à tous : phrases courtes, vocabulaire courant, pas de jargon inutile. Seuls les
-    textes affichés aux visiteurs de la landing page restent en français.
+    textes affichés aux visiteurs restent dans la langue de leur page.
 
 Tu peux, et tu dois, **signaler le code existant qui casse ces fondamentaux** et proposer une amélioration. Tu ne la
 fais pas sans accord si elle sort du périmètre de la demande. Formule-la en une ligne : où (`fichier:ligne`), quel
@@ -38,9 +43,9 @@ Détails et raisons : `docs/architecture.md` et les ADR de `docs/adr/`.
 | Couche | Dossiers | Rôle | Interdit |
 |---|---|---|---|
 | Domaine | `src/dispytchr/domain/` (`model/`, `services/`, `errors.py`) | entités, value objects, agrégats, règles métier, `DomainError` | toute dépendance hors stdlib, toute I/O (heure, hasard, ids compris) |
-| Application | `src/dispytchr/application/` (`ports/inbound/`, `ports/outbound/`, `use_cases/`) | ports (`typing.Protocol`) et use cases qui orchestrent le domaine | dépendances tierces, Pydantic, SQLAlchemy, FastAPI |
+| Application | `src/dispytchr/application/` (`ports/inbound/`, `ports/outbound/`, `use_cases/`, `services/`) | ports (`typing.Protocol`), use cases qui orchestrent le domaine, services applicatifs qui implémentent un port sortant sans techno (`EmailActionExecutor`) | dépendances tierces, Pydantic, SQLAlchemy, FastAPI |
 | Adapters entrants | `src/dispytchr/adapters/inbound/http/` | traduire HTTP en appel d'un port entrant ; protections HTTP (CORS, origine, rate limit, honeypot, taille) | logique métier, import des adapters sortants ou de `bootstrap` |
-| Adapters sortants | `src/dispytchr/adapters/outbound/` (`postgres/`, `in_memory/`, `system.py`) | implémenter les ports sortants avec une techno concrète | logique métier, import des adapters entrants ou de `bootstrap` |
+| Adapters sortants | `src/dispytchr/adapters/outbound/` (`postgres/`, `email/`, `in_memory/`, `system.py`) | implémenter les ports sortants avec une techno concrète | logique métier, import des adapters entrants ou de `bootstrap` |
 | Composition root | `bootstrap.py`, `asgi.py`, `settings.py`, `sources.py` | lire la config, instancier les adapters, câbler les use cases | `settings.py` et `sources.py` ne sont importés que par `bootstrap.py` ; `settings.py` n'importe que la stdlib, `sources.py` que le domaine |
 
 - Un adapter entrant peut *lire* un port sortant pour un besoin purement HTTP (origine, rate limit, CORS, honeypot),
@@ -74,7 +79,7 @@ Détails et raisons : `docs/architecture.md` et les ADR de `docs/adr/`.
 dispytchr stocke des emails et des consentements :
 - Tout changement doit indiquer son impact RGPD (dans la proposal OpenSpec).
 - Un consentement doit rester prouvable : finalité, horodatage, source, demande et version du texte
-  (`consent_wording_version`). Quand le texte de la case à cocher change, on incrémente la version dans `sources.py`.
+  (`consent_wording_version`). Quand le texte de la case à cocher change, on incrémente la version dans le module de sources.
 - Le consentement est opt-in uniquement. Une case décochée ne retire jamais un consentement existant.
 - Les adresses IP ne servent qu'en mémoire (rate limit) et ne sont jamais persistées ni journalisées.
 
@@ -91,8 +96,8 @@ dispytchr stocke des emails et des consentements :
   - `tests/integration/adapters/postgres/` : repositories et unit of work contre un vrai PostgreSQL (testcontainers,
     Docker requis), marqués `integration` ;
   - `tests/architecture/` : règle de dépendance.
-- Lancer les tests : `uv run pytest` (tout), `uv run pytest --ignore=tests/integration/adapters/postgres`
-  (sans Docker).
+- Lancer les tests : `uv run pytest` (tout), `uv run pytest --ignore=tests/integration/adapters/postgres
+  --ignore=tests/integration/adapters/email` (sans Docker).
 - Avant de rendre la main : `make check` passe (ruff check, ruff format, mypy strict, pytest avec couverture). Les
   échecs éventuels sont signalés honnêtement, en précisant s'ils existaient déjà (comparer avec `HEAD`).
 
@@ -119,24 +124,27 @@ demande, il :
 1. **capture** la demande depuis une source déclarée ;
 2. **valide** l'email du contact ;
 3. **stocke** le contact (un par email normalisé), la demande et le consentement éventuel dans PostgreSQL ;
-4. **déclenche** les actions de suivi (email, CRM…), à venir avec le change `add-action-dispatch`.
+4. **déclenche** les actions de suivi déclarées par la source (email aujourd'hui, CRM…).
 
 Vocabulaire du domaine (à reprendre tel quel dans le code et les specs) :
-- **Source** : un point d'entrée déclaré dans `src/dispytchr/sources.py` (id, type `public`, origines autorisées,
+- **Source** : un point d'entrée déclaré dans le module de sources (`DISPYTCHR_SOURCES_MODULE`, exemple dans
+  `src/dispytchr/sources.py`) (id, type `public`, origines autorisées,
   version du texte de consentement, rate limit). Ajouter un formulaire qui envoie le même payload = ajouter une
   entrée dans `SOURCES`. Une source avec un payload propre à un fournisseur (webhook) aura son propre adapter entrant.
 - **Contact** : agrégat, une personne identifiée par son email normalisé. Il porte ses consentements.
 - **CustomerRequest** : agrégat immuable, une soumission reçue d'une source.
 - **Consent** / **ConsentProof** : consentement actif par finalité (`newsletter`), avec la liste des preuves qui
   l'ont accordé ou renouvelé.
-- **Action** : traitement déclenché après la capture (à venir).
+- **Action** / **ActionAttempt** : traitement déclenché après la capture (`EmailAction`, avec un cooldown par
+  contact), et la trace de chaque tentative (`succeeded`, `failed`, `skipped`).
 
 Contexte produit :
 - Pré-alpha, mono-tenant, un seul développeur. Ne jamais écrire le domaine public de dispytchr dans le repo.
-- Première source réelle : la landing page de l'ebook SOLID (https://les-principes-solid-en-python.fr, repo
-  `ebook-solid`), qui envoyait jusqu'ici les emails directement à Mailchimp.
-- Le contrat HTTP (`POST /sources/{source_id}/requests`, codes 201/403/404/413/422/429) est utilisé par la landing
-  page. Si on le change, il faut aussi adapter le repo `ebook-solid`.
+- Le repo est open source : il reste générique. Les sources, templates, domaines et textes propres à un usage
+  vivent hors du repo (`DISPYTCHR_SOURCES_MODULE`, `DISPYTCHR_TEMPLATES_DIR`) ; le repo ne livre qu'un exemple
+  neutre (`example-signup`, template `welcome`).
+- Le contrat HTTP (`POST /sources/{source_id}/requests`, codes 201/403/404/413/422/429/503) est appelé par des pages
+  web tierces. Un changement cassant se signale dans le `CHANGELOG.md` (`**Breaking**`).
 - Le rate limiter est en mémoire : l'API tourne avec un seul worker.
 
 ## Workflow

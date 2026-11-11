@@ -5,14 +5,22 @@ from sqlalchemy import Connection, select
 from sqlalchemy.dialects.postgresql import insert
 
 from dispytchr.adapters.outbound.postgres.mappers import (
+    attempt_from_row,
+    attempt_to_row,
     consent_rows,
     contact_from_rows,
     contact_to_row,
     request_from_row,
     request_to_row,
 )
-from dispytchr.adapters.outbound.postgres.tables import consents, contacts, customer_requests
+from dispytchr.adapters.outbound.postgres.tables import (
+    action_attempts,
+    consents,
+    contacts,
+    customer_requests,
+)
 from dispytchr.application.ports.outbound.storage import ContactAlreadyExists
+from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
@@ -74,3 +82,29 @@ class SqlCustomerRequestRepository:
             .order_by(customer_requests.c.received_at, customer_requests.c.id)
         ).mappings()
         return [request_from_row(row) for row in rows]
+
+
+class SqlActionAttemptRepository:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def add(self, attempt: ActionAttempt) -> None:
+        self._connection.execute(action_attempts.insert().values(attempt_to_row(attempt)))
+
+    def last_success(self, contact_id: ContactId, action_name: str) -> ActionAttempt | None:
+        row = (
+            self._connection.execute(
+                select(action_attempts)
+                .join(customer_requests, action_attempts.c.request_id == customer_requests.c.id)
+                .where(
+                    customer_requests.c.contact_id == contact_id.value,
+                    action_attempts.c.action_name == action_name,
+                    action_attempts.c.outcome == AttemptOutcome.SUCCEEDED.value,
+                )
+                .order_by(action_attempts.c.attempted_at.desc())
+                .limit(1)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else attempt_from_row(row)

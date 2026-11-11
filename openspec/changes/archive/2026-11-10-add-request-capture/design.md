@@ -2,15 +2,15 @@
 
 dispytchr is a FastAPI skeleton on a hexagonal architecture (see
 `docs/architecture.md`): `create_app(use_cases)` factory, `UseCases` dataclass, a
-`DomainError` mapped to `422 {"detail": ...}`, and no persistence yet. The first source
-is a static landing page that will call the API from the browser, so the entry point is
+`DomainError` mapped to `422 {"detail": ...}`, and no persistence yet. The first kind of source
+is a web form on a static page that calls the API from the browser, so the entry point is
 public and cannot hold a secret.
 
 ## Goals / Non-Goals
 
 **Goals**
 
-- Capture a submission from the landing page, store the contact, the request and the
+- Capture a submission from a web form, store the contact, the request and the
   consent in PostgreSQL, answer `201`.
 - Keep the domain free of FastAPI, Pydantic and SQL.
 - Make the next change (`add-action-dispatch`) a pure addition: a new port called by the
@@ -23,7 +23,7 @@ public and cannot hold a secret.
 ## Flow
 
 ```
-Browser ──POST /sources/solid-ebook/requests──► routers/requests.py
+Browser ──POST /sources/example-signup/requests──► routers/requests.py
   │  (CORS, Origin check, rate limit, honeypot, body size: HTTP concerns)
   ▼
 CaptureRequest.execute(IncomingCustomerRequest)            application/use_cases
@@ -71,9 +71,9 @@ exposed through the `SourceCatalog` port, implemented by `InMemorySourceCatalog`
 ```python
 SOURCES = (
     Source(
-        id=SourceId("solid-ebook"),
+        id=SourceId("example-signup"),
         kind=SourceKind.PUBLIC,
-        allowed_origins=("https://les-principes-solid-en-python.fr",),
+        allowed_origins=("https://www.example.org",),
         consent_wording_version="2026-11-v1",
         rate_limit=RateLimit(max_requests=5, window_seconds=600),
     ),
@@ -154,15 +154,14 @@ the project requires Python 3.14, so the system adapter calls the standard libra
 ## Risks / Trade-offs
 
 - **In-memory rate limit is per process** → run a single worker in v1; documented.
-- **Honeypot alone is weak against targeted bots** → good enough for a niche landing
-  page; a captcha port can be added later without changing the contract.
+- **Honeypot alone is weak against targeted bots** → good enough for a small site; a captcha port can be added later without changing the contract.
 - **Lowercasing the local part** is not RFC-strict → no real-world provider treats it as
   case-sensitive; dedup matters more.
 
 ## Migration Plan
 
-No existing data. Alembic `upgrade head` runs at deploy time. The landing page keeps
-using Mailchimp until `add-action-dispatch` is deployed.
+No existing data. Alembic `upgrade head` runs at deploy time. Existing forms keep
+their current tools until they switch to dispytchr.
 
 ## Open Questions
 

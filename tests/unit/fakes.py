@@ -8,31 +8,47 @@ from types import TracebackType
 from typing import Self
 from uuid import UUID
 
+from dispytchr.application.ports.outbound.action_dispatcher import ActionFailed
+from dispytchr.application.ports.outbound.email_sender import EmailNotSent, OutgoingEmail
 from dispytchr.application.ports.outbound.storage import ContactAlreadyExists
 from dispytchr.domain.errors import UnknownSource
+from dispytchr.domain.model.action import Action, EmailAction
+from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, SourceId
-from dispytchr.domain.model.source import RateLimit, Source, SourceKind
+from dispytchr.domain.model.source import DeclaredSources, RateLimit, Source, SourceKind
 from dispytchr.domain.model.timestamp import Timestamp
 
-SOLID_EBOOK_ORIGIN = "https://les-principes-solid-en-python.fr"
+EXAMPLE_ORIGIN = "https://www.example.org"
+LINK_URL = "https://files.example/guide.pdf"
 
 
-def solid_ebook_source(rate_limit: RateLimit | None = None) -> Source:
+def welcome_action(name: str = "send-welcome") -> EmailAction:
+    return EmailAction(
+        name=name,
+        template="welcome",
+        cooldown=timedelta(hours=1),
+        parameters={"link_url": LINK_URL},
+    )
+
+
+def example_source(rate_limit: RateLimit | None = None, actions: tuple[Action, ...] = ()) -> Source:
     return Source(
-        id=SourceId("solid-ebook"),
+        id=SourceId("example-signup"),
         kind=SourceKind.PUBLIC,
-        allowed_origins=(SOLID_EBOOK_ORIGIN,),
+        allowed_origins=(EXAMPLE_ORIGIN,),
         consent_wording_version="2026-11-v1",
+        actions=actions,
         **({"rate_limit": rate_limit} if rate_limit else {}),
     )
 
 
 class FakeSourceCatalog:
     def __init__(self, sources: Iterable[Source] = ()) -> None:
-        self._sources = {source.id.value: source for source in sources}
+        declared = DeclaredSources(tuple(sources))
+        self._sources = {source.id.value: source for source in declared.sources}
 
     def get(self, source_id: str) -> Source:
         try:
@@ -54,6 +70,7 @@ class FakeStore:
 
     contacts: dict[ContactId, Contact] = field(default_factory=dict)
     requests: list[CustomerRequest] = field(default_factory=list)
+    attempts: list[ActionAttempt] = field(default_factory=list)
     fail_on_add_request: bool = False
     stale_email_reads: int = 0
     """How many next `get_by_email` calls return None even if the contact exists.
@@ -101,6 +118,34 @@ class FakeCustomerRequestRepository:
         return sorted(mine, key=lambda r: r.received_at)
 
 
+class FakeActionAttemptRepository:
+    def __init__(self, attempts: list[ActionAttempt], requests: list[CustomerRequest]) -> None:
+        self._attempts = attempts
+        self._requests = requests
+
+    def add(self, attempt: ActionAttempt) -> None:
+        # Same constraints as the `action_attempts` table: primary key and request reference.
+        if any(
+            (a.request_id, a.action_name) == (attempt.request_id, attempt.action_name)
+            for a in self._attempts
+        ):
+            raise StorageFailure("duplicate action attempt")
+        if all(r.id != attempt.request_id for r in self._requests):
+            raise StorageFailure("action attempt of an unknown request")
+        self._attempts.append(attempt)
+
+    def last_success(self, contact_id: ContactId, action_name: str) -> ActionAttempt | None:
+        requests_of_contact = {r.id for r in self._requests if r.contact_id == contact_id}
+        successes = [
+            a
+            for a in self._attempts
+            if a.request_id in requests_of_contact
+            and a.action_name == action_name
+            and a.outcome is AttemptOutcome.SUCCEEDED
+        ]
+        return max(successes, key=lambda a: a.attempted_at, default=None)
+
+
 class FakeUnitOfWork:
     """Works on a copy of the store; `commit()` publishes the copy."""
 
@@ -108,8 +153,10 @@ class FakeUnitOfWork:
         self._store = store
         self._contacts = copy.deepcopy(store.contacts)
         self._requests = list(store.requests)
+        self._attempts = list(store.attempts)
         self.contacts = FakeContactRepository(self._contacts, store)
         self.requests = FakeCustomerRequestRepository(self._requests, store)
+        self.attempts = FakeActionAttemptRepository(self._attempts, self._requests)
 
     def __enter__(self) -> Self:
         return self
@@ -125,6 +172,7 @@ class FakeUnitOfWork:
     def commit(self) -> None:
         self._store.contacts = copy.deepcopy(self._contacts)
         self._store.requests = list(self._requests)
+        self._store.attempts = list(self._attempts)
         self._store.commits += 1
 
 
@@ -147,3 +195,27 @@ class SequentialIds:
         value = UUID(int=self._next)
         self._next += 1
         return value
+
+
+class FakeActionDispatcher:
+    """Records the actions it runs; fails those named in `failing` like a real executor."""
+
+    def __init__(self, failing: Iterable[str] = ()) -> None:
+        self.failing = set(failing)
+        self.runs: list[tuple[str, Email]] = []
+
+    def run(self, action: Action, contact: Contact) -> None:
+        self.runs.append((action.name, contact.email))
+        if action.name in self.failing:
+            raise ActionFailed("smtp connection refused")
+
+
+class FakeEmailSender:
+    def __init__(self, error: str | None = None) -> None:
+        self.error = error
+        self.sent: list[OutgoingEmail] = []
+
+    def send(self, email: OutgoingEmail) -> None:
+        if self.error is not None:
+            raise EmailNotSent(self.error)
+        self.sent.append(email)

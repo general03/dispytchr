@@ -40,7 +40,7 @@
 ## 6. Wiring and documentation
 
 - [x] 6.1 `bootstrap.py`: settings from environment (`DISPYTCHR_DATABASE_URL`, `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`, `DISPYTCHR_TRUSTED_PROXIES`), build adapters and `CaptureRequest`
-- [x] 6.2 `src/dispytchr/sources.py` declaring the `solid-ebook` source, imported only by `bootstrap.py`, with a unit test building the catalog from `SOURCES`; `make db-up` / `make migrate` targets with a PostgreSQL container for local dev
+- [x] 6.2 `src/dispytchr/sources.py` declaring the `example-signup` source, imported only by `bootstrap.py`, with a unit test building the catalog from `SOURCES`; `make db-up` / `make migrate` targets with a PostgreSQL container for local dev
 - [x] 6.3 Allow `dispytchr.sources` in `tests/architecture/test_dependency_rule.py` as part of the composition root (may import `domain` only; nothing but `bootstrap` may import it)
 - [x] 6.4 Update README.md (endpoint, configuration), docs/architecture.md (aggregates, ports), CHANGELOG.md
 - [x] 6.5 Check that `tests/architecture/test_dependency_rule.py` passes with only the change of 6.3

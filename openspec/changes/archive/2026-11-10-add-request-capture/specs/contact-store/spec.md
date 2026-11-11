@@ -64,9 +64,9 @@ declared by the source.
 
 #### Scenario: Consent given
 
-- **WHEN** a request is captured with `newsletter_consent: true` from `solid-ebook`
+- **WHEN** a request is captured with `newsletter_consent: true` from `example-signup`
 - **THEN** the contact has an active `newsletter` consent referencing this request and
-  the wording version of `solid-ebook`
+  the wording version of `example-signup`
 
 #### Scenario: No consent
 
