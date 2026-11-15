@@ -31,7 +31,7 @@ plug in from the outside through explicit contracts.
 | `adapters.inbound` | Translate an external stimulus (HTTP request) into a call to an inbound port | everything except the composition root and `adapters.outbound` |
 | `adapters.outbound` | Implement an outbound port with a concrete technology | everything except the composition root and `adapters.inbound` |
 | `bootstrap`, `asgi` | Composition root: build use cases with their adapters, then the FastAPI app | everything |
-| `settings` | Settings read from `DISPYTCHR_*` environment variables; imported only by `bootstrap` | stdlib |
+| `settings` | Settings read from `DISPYTCHR_*` environment variables, plus whether telemetry export is on (see [Observability](#observability)); imported only by `bootstrap` | stdlib |
 | `sources` | Declared request sources (configuration as code); imported only by `bootstrap` | stdlib, `domain` |
 
 ## Dependency rule
@@ -66,7 +66,7 @@ it uses the network.
 | Who starts the call | the outside world | the application |
 | Role | **trigger** a use case | **provide** something a use case needs |
 | Link to the port | **calls** an inbound port | **implements** an outbound port |
-| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator` |
+| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator`, `OtelCaptureObserver` |
 
 `UuidV7Generator` is outbound because the use case asks for an id
 (`self._ids.new_id()`): the application has a need, declares it as the `IdGenerator`
@@ -86,7 +86,9 @@ of the **composition root**, which sits outside the hexagon:
 - `bootstrap.py` instantiates the concrete adapters (`InMemorySourceCatalog`,
   `SqlUnitOfWorkFactory`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator`), loads the
   email templates and the sources, builds the `EmailActionExecutor` and injects them into
-  the use cases. `asgi.py` builds the FastAPI app from it. Both may import any module.
+  the use cases. It also builds the `Telemetry`, wraps the action dispatcher and the email
+  sender in their instrumented decorators, and returns the tracer and meter providers.
+  `asgi.py` builds the FastAPI app from it and instruments it. Both may import any module.
 - `settings.py` is configuration read by `bootstrap.py` only. The sources come from the
   module named by `DISPYTCHR_SOURCES_MODULE`, loaded by the outbound adapter
   `in_memory/sources_module.load_sources` (like `email/templates.load_templates` for the
@@ -144,6 +146,7 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `EmailSender` (`OutgoingEmail`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
 | `Clock` | outbound | `adapters/outbound/system.SystemClock` |
 | `IdGenerator` | outbound | `adapters/outbound/system.UuidV7Generator` |
+| `CaptureObserver` (`request_captured`, `action_attempted`) | outbound | `adapters/outbound/telemetry.OtelCaptureObserver` |
 
 A unit of work is one transaction: nothing is persisted unless `commit()` is called
 inside its `with` block. Use cases run in FastAPI's threadpool, so they receive a
@@ -215,6 +218,10 @@ Actions run synchronously, during the HTTP request: SMTP latency (bounded by
 `DISPYTCHR_SMTP_TIMEOUT`) is on the visitor's request. A resubmission is a new request
 and retries every action, within the limits of the cooldown.
 
+Once the request is committed, `CaptureRequest` calls `CaptureObserver.request_captured`;
+once each attempt is committed, `CaptureObserver.action_attempted` (see
+[Observability](#observability)). Nothing is reported when storage fails.
+
 HTTP protections (origin, CORS, rate limit, honeypot, body size) are concerns of the
 inbound adapter, not business rules. The rate limiter is in memory, so the API runs as a
 single worker. Client IPs never leave the HTTP adapter.
@@ -256,6 +263,8 @@ adapters/inbound/http/
 │                     # SubmissionFailed (an action failed) -> 503 SubmissionFailedResponse
 ├── protection.py     # body size limit, client IP behind proxies, rate limiter
 ├── settings.py       # HttpSettings (trusted proxies, body limit)
+├── telemetry.py      # instrument_app: request spans and HTTP metrics, /health excluded
+├── unhandled_error.py # UnhandledErrorMiddleware: plain 500, error logged without its message
 ├── routers/          # one APIRouter per resource
 └── schemas/          # Pydantic DTOs, one per module named after the class:
                       # submission_request.py -> SubmissionRequest (input), *_response.py -> XResponse (output)
@@ -274,6 +283,63 @@ adapters/inbound/http/
   own dataclasses so the API shape can evolve without touching business rules.
 - Use FastAPI's `Depends` only for HTTP concerns (auth, pagination, the use cases
   themselves). Wiring of outbound adapters stays in `bootstrap.py`.
+
+## Observability
+
+dispytchr reports traces, metrics and logs with OpenTelemetry, and exports them over
+OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (see
+[ADR 0004](adr/0004-opentelemetry-observability.md)).
+
+```
+asgi.py
+  application = bootstrap()                      builds Telemetry from settings.telemetry_export
+  app = create_app(...)
+  instrument_app(app, tracer_provider, meter_provider)   inbound HTTP adapter
+
+POST /sources/{source_id}/requests
+  OpenTelemetry ASGI middleware (outermost)      request span, http.server.request.duration
+   └ CORS ─ UnhandledErrorMiddleware ─ body size ─ router
+       └ CaptureRequest.execute
+           ├ SQL statements                      spans from the engine's EngineTracer
+           ├ observer.request_captured(...)      CaptureObserver: counter + log record
+           └ per action:
+               ├ skipped → observer.action_attempted(source, attempt)
+               └ run     → InstrumentedActionDispatcher.run   "action <name>" span + duration
+                             └ EmailActionExecutor.run
+                                 └ InstrumentedEmailSender.send  "email send" span
+                                     └ SmtpEmailSender.send
+                           observer.action_attempted(source, attempt)
+
+export: batch processors → RedactingSpanExporter / RedactingLogExporter → OTLP exporters
+```
+
+`adapters/outbound/telemetry/`:
+
+| Module | Job |
+|--------|-----|
+| `setup.py` | `Telemetry`: tracer, meter and logger providers (SDK with OTLP exporters, or the API no-op ones), the HTTP metrics `View`, the engine instrumentation and the logging of the `dispytchr` logger (`key=value` on standard error, plus the backend when exporting) |
+| `redaction.py` | `RedactingSpanExporter`, `RedactingLogExporter`: drop client addresses, headers, user agent, query string and exception messages before export |
+| `capture_observer.py` | `OtelCaptureObserver`: `dispytchr.requests.captured` and `dispytchr.action.attempts` counters, one log record per capture and per attempt |
+| `instrumented_action_dispatcher.py`, `instrumented_email_sender.py` | decorators of the `ActionDispatcher` and `EmailSender` ports: one span per run or send, marked as an error with the summary of `ActionFailed` / `EmailNotSent` |
+| `names.py` | metric, span and attribute names |
+| `key_value_formatter.py` | the standard error format, which never writes an exception message |
+
+Why a port and decorators: a `skipped` attempt never reaches the dispatcher, so only the
+use case can report it, through the `CaptureObserver` port (no OpenTelemetry in the
+application layer). Spans around an action or an email come from decorators, so
+`SmtpEmailSender` and `EmailActionExecutor` stay free of telemetry.
+
+No global OpenTelemetry state: the providers are passed explicitly, so `bootstrap()` can
+run many times and tests inject in-memory exporters (`tests/unit/in_memory_telemetry.py`).
+
+Configuration is the one exception to "read by `settings.py` only": `settings.py` reads
+whether export is on (`OTEL_EXPORTER_OTLP_ENDPOINT` set, `OTEL_SDK_DISABLED` not `true`),
+and the OpenTelemetry SDK reads the other standard `OTEL_*` variables itself.
+
+Personal data never reaches telemetry: records carry ids only (request, source, action),
+the redacting exporters and the HTTP metrics `View` remove what the libraries record by
+default, the unhandled error log keeps the exception type and frames without the message,
+and the server runs without access log (`--no-access-log`).
 
 ## Testing strategy
 

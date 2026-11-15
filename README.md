@@ -54,7 +54,7 @@ make db-up        # PostgreSQL 17 in Docker on :5432 (requires Docker)
 make mail-up      # Mailpit in Docker: SMTP on :1025, web UI on http://localhost:8025
 make migrate      # alembic upgrade head
 make dev          # development server, auto-reload on :8000, emails sent to Mailpit
-make run          # production mode
+make run          # production mode (uvicorn, no access log)
 ```
 
 Then open:
@@ -110,6 +110,66 @@ a source means a restart. When the wording of a consent checkbox changes, bump t
 source's `consent_wording_version`.
 
 The rate limiter is in memory: run a **single worker** process.
+
+## Observability
+
+dispytchr reports traces, metrics and logs with [OpenTelemetry](https://opentelemetry.io/).
+Logs always go to standard error, one `key=value` line per record. Traces, metrics and
+logs are also sent to your observability backend (SigNoz, Grafana, Jaeger...) over
+**OTLP/HTTP**, but only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+Configuration uses the standard OpenTelemetry variables, read by the OpenTelemetry SDK:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(none: no export)* | Base URL of the OTLP/HTTP receiver, e.g. `http://localhost:4318` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | *(none)* | Headers sent with each export, e.g. an access key |
+| `OTEL_SERVICE_NAME` | `dispytchr` | Service name shown in the backend |
+| `OTEL_RESOURCE_ATTRIBUTES` | *(none)* | Extra attributes, e.g. `deployment.environment=prod` |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | always on | Trace sampling |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns export off even when the endpoint is set |
+
+Only OTLP over HTTP/protobuf is supported: `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` is not.
+Per-signal endpoints (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`...) can override the base one,
+but not replace it: set without `OTEL_EXPORTER_OTLP_ENDPOINT`, they stop the application at
+start-up. The HTTP metrics use the stable OpenTelemetry names, so dispytchr adds `http` to
+`OTEL_SEMCONV_STABILITY_OPT_IN` unless you set `http` or `http/dup` there.
+
+Self-hosted [SigNoz](https://signoz.io/), receiving OTLP/HTTP on port 4318:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make dev
+```
+
+SigNoz Cloud (use the ingestion URL and key of your account):
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.<region>.signoz.cloud:443 \
+OTEL_EXPORTER_OTLP_HEADERS=signoz-ingestion-key=<your-key> \
+make run
+```
+
+What dispytchr reports:
+
+| Name | Kind | Attributes |
+|------|------|------------|
+| `POST /sources/{source_id}/requests` | span | route, method, status code; child spans for each SQL statement, action and email send (`/health` is not traced) |
+| `action <name>` | span | `dispytchr.action.name`, `dispytchr.action.template`; error status with the summary when the action fails |
+| `email send` | span | none; error status with the summary (e.g. `smtp timeout`) |
+| `http.server.request.duration` | histogram (s) | `http.route`, `http.request.method`, `http.response.status_code` (counts the `429` and `503` answers too) |
+| `dispytchr.requests.captured` | counter | `dispytchr.source.id` |
+| `dispytchr.action.attempts` | counter | `dispytchr.source.id`, `dispytchr.action.name`, `dispytchr.action.outcome` (`succeeded`, `failed`, `skipped`) |
+| `dispytchr.action.duration` | histogram (s) | `dispytchr.action.name`, `dispytchr.action.outcome` |
+| log records | logs | one per capture (`info`), per action attempt (`info`, or `warning` when it fails) and per unhandled error (`error`), with `request_id`, `source_id`, `action_name`, `outcome`, `error_summary` and the trace id |
+
+No personal data is reported: no IP address, email address, request body, header value
+or exception message, whatever the instrumentation libraries record by default. An
+unhandled error is logged with its exception type and stack frames only. SQL statements
+carry placeholders, never the values.
+
+`make dev` and `make run` start uvicorn with `--no-access-log`, because the access log
+writes the client IP. If you start the server with your own command, add
+`--no-access-log` too.
 
 ## Submitting a request
 
@@ -167,7 +227,7 @@ src/dispytchr/
 │   ├── inbound/
 │   │   └── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
 │   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), in_memory/,
-│                        # system clock & ids
+│                        # telemetry/ (OpenTelemetry), system clock & ids
 ├── bootstrap.py         # composition root: wires adapters to ports
 ├── settings.py          # settings from DISPYTCHR_* environment variables (read by bootstrap)
 ├── sources.py           # example request sources (used by `make dev`)
@@ -208,7 +268,8 @@ every test run by
 Details and rationale: [`docs/architecture.md`](docs/architecture.md) and
 [ADR 0001](docs/adr/0001-hexagonal-architecture.md),
 [ADR 0002](docs/adr/0002-fastapi-inbound-adapter.md),
-[ADR 0003](docs/adr/0003-postgresql-sqlalchemy-core.md).
+[ADR 0003](docs/adr/0003-postgresql-sqlalchemy-core.md),
+[ADR 0004](docs/adr/0004-opentelemetry-observability.md).
 
 ## Development
 

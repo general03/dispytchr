@@ -3,6 +3,7 @@ from dispytchr.application.ports.inbound.capture_request import (
     IncomingCustomerRequest,
 )
 from dispytchr.application.ports.outbound.action_dispatcher import ActionDispatcher, ActionFailed
+from dispytchr.application.ports.outbound.capture_observer import CaptureObserver
 from dispytchr.application.ports.outbound.clock import Clock
 from dispytchr.application.ports.outbound.id_generator import IdGenerator
 from dispytchr.application.ports.outbound.source_catalog import SourceCatalog
@@ -25,12 +26,14 @@ class CaptureRequest:
         clock: Clock,
         ids: IdGenerator,
         actions: ActionDispatcher,
+        observer: CaptureObserver,
     ) -> None:
         self._sources = sources
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._ids = ids
         self._actions = actions
+        self._observer = observer
 
     def execute(self, incoming: IncomingCustomerRequest) -> CaptureResult:
         source = self._sources.get(incoming.source_id)
@@ -43,7 +46,8 @@ class CaptureRequest:
             # It is committed now, so a second attempt finds and reuses it.
             contact = self._store(incoming, source, email, request_id)
         attempts = [
-            self._attempt(action, contact, request_id) for action in source.dispatch_policy.actions
+            self._attempt(action, source, contact, request_id)
+            for action in source.dispatch_policy.actions
         ]
         return CaptureResult(
             request_id=request_id,
@@ -81,9 +85,12 @@ class CaptureRequest:
             uow.contacts.save(contact)
             uow.requests.add(request)
             uow.commit()
+        self._observer.request_captured(request)
         return contact
 
-    def _attempt(self, action: Action, contact: Contact, request_id: RequestId) -> ActionAttempt:
+    def _attempt(
+        self, action: Action, source: Source, contact: Contact, request_id: RequestId
+    ) -> ActionAttempt:
         now = self._clock.now()
         if self._is_within_cooldown(action, contact, now):
             attempt = ActionAttempt.skipped(request_id, action.name, now)
@@ -92,6 +99,7 @@ class CaptureRequest:
         with self._unit_of_work() as uow:
             uow.attempts.add(attempt)
             uow.commit()
+        self._observer.action_attempted(source.id, attempt)
         return attempt
 
     def _is_within_cooldown(self, action: Action, contact: Contact, now: Timestamp) -> bool:

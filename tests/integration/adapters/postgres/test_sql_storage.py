@@ -26,6 +26,7 @@ from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, 
 from dispytchr.domain.model.timestamp import Timestamp
 from tests.unit.fakes import (
     FakeActionDispatcher,
+    FakeCaptureObserver,
     FakeSourceCatalog,
     FixedClock,
     SequentialIds,
@@ -224,6 +225,7 @@ def test_capture_use_case_on_postgres(engine: Engine, unit_of_work: UnitOfWorkFa
         clock=FixedClock(),
         ids=SequentialIds(),
         actions=FakeActionDispatcher(),
+        observer=FakeCaptureObserver(),
     )
 
     capture.execute(

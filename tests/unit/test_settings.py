@@ -157,3 +157,58 @@ def test_login_over_plain_smtp_is_rejected() -> None:
 
     with pytest.raises(RuntimeError, match="DISPYTCHR_SMTP_USERNAME"):
         Settings.from_env(environ)
+
+
+@pytest.mark.parametrize(
+    ("otel", "export"),
+    [
+        ({}, False),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": ""}, False),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318"}, True),
+        (
+            {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318", "OTEL_SDK_DISABLED": "false"},
+            True,
+        ),
+        (
+            {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318", "OTEL_SDK_DISABLED": "true"},
+            False,
+        ),
+        (
+            {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318", "OTEL_SDK_DISABLED": "TRUE"},
+            False,
+        ),
+        ({"OTEL_SDK_DISABLED": "false"}, False),
+    ],
+)
+def test_telemetry_export_needs_an_endpoint_and_an_enabled_sdk(
+    otel: dict[str, str], export: bool
+) -> None:
+    assert Settings.from_env({**REQUIRED, **otel}).telemetry_export is export
+
+
+@pytest.mark.parametrize("signal", ["TRACES", "METRICS", "LOGS"])
+def test_signal_endpoint_without_the_base_endpoint_stops_the_application(signal: str) -> None:
+    name = f"OTEL_EXPORTER_OTLP_{signal}_ENDPOINT"
+
+    with pytest.raises(RuntimeError, match=f"{name} set without OTEL_EXPORTER_OTLP_ENDPOINT"):
+        Settings.from_env({**REQUIRED, name: "https://otlp.example/v1/x"})
+
+
+def test_signal_endpoint_with_the_base_endpoint_exports() -> None:
+    environ = {
+        **REQUIRED,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://otlp.example/v1/traces",
+    }
+
+    assert Settings.from_env(environ).telemetry_export is True
+
+
+def test_signal_endpoint_is_ignored_when_the_sdk_is_disabled() -> None:
+    environ = {
+        **REQUIRED,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://otlp.example/v1/traces",
+        "OTEL_SDK_DISABLED": "true",
+    }
+
+    assert Settings.from_env(environ).telemetry_export is False

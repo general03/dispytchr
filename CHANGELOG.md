@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Observability with OpenTelemetry: one trace per request (with spans for SQL statements,
+  actions and email sends), metrics (captured requests, action attempts per outcome,
+  action duration, HTTP request duration per route and status code) and log records per
+  capture, action attempt and unhandled error, linked to their trace. Logs always go to
+  standard error; everything is exported over OTLP/HTTP only when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set (standard `OTEL_*` variables, e.g. for SigNoz). No
+  IP address, email, request body, header value or exception message is reported.
+- ADR 0004 (OpenTelemetry observability).
 - Action dispatch: each source declares the actions to run once a request is captured. Every attempt is recorded (`succeeded`, `failed` with an
   error summary, or `skipped`) in the new `action_attempts` table (migration `0002`).
 - Email action sent over SMTP (stdlib `smtplib`, STARTTLS or SSL, timeout), with
@@ -42,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An unhandled error still answers a plain `500 Internal Server Error`, and is now logged
+  with its exception type and stack frames, never its message.
+- `make dev` and `make run` start `uvicorn` with `--no-access-log`, as the access log
+  wrote the client IP. If you run the server with your own command, add `--no-access-log`.
 - **Breaking (HTTP contract)**: `POST /sources/{source_id}/requests` answers `503
   {"detail", "request_id"}` when one of the source's actions fails. The request is stored
   anyway; submitting again retries the actions.
@@ -60,5 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without newsletter consent. Action attempts store neither the address nor the message
   body. The per-contact cooldown stops the form from being used to flood someone else's
   mailbox.
+- Telemetry holds identifiers only (request, source, action). Client addresses, headers,
+  exception messages and SQL values are removed before export, and the server no longer
+  writes an access log with client IPs.
 
 [Unreleased]: https://github.com/general03/dispytchr/commits/main

@@ -29,6 +29,8 @@ def test_asgi_entrypoint_exposes_app(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISPYTCHR_SMTP_FROM", "hello@sender.example")
     monkeypatch.setenv("DISPYTCHR_SOURCES_MODULE", "dispytchr.sources")
     monkeypatch.setenv("DISPYTCHR_TEMPLATES_DIR", str(EXAMPLE_TEMPLATES_DIR))
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     from dispytchr.asgi import app
 
     assert isinstance(app, FastAPI)
+    assert getattr(app, "_is_instrumented_by_opentelemetry", False) is True

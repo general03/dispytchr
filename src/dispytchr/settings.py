@@ -1,6 +1,8 @@
 """Settings read from `DISPYTCHR_*` environment variables. Imported only by `bootstrap.py`.
 
 Standard library only, like `sources.py`: the adapters get plain values from `bootstrap.py`.
+The one exception is telemetry: the OpenTelemetry SDK reads the standard `OTEL_*` variables
+itself, and this module only reads whether export is on.
 """
 
 import math
@@ -17,6 +19,9 @@ DEFAULT_SMTP_PORT = 587
 DEFAULT_SMTP_SSL_PORT = 465
 MAX_PORT = 65535
 DEFAULT_SMTP_TIMEOUT_SECONDS = 10.0
+OTLP_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
+SDK_DISABLED = "OTEL_SDK_DISABLED"
+SIGNAL_ENDPOINTS = tuple(f"OTEL_EXPORTER_OTLP_{s}_ENDPOINT" for s in ("TRACES", "METRICS", "LOGS"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +108,8 @@ class Settings:
     """Directory of the email templates used by the actions of those sources."""
     extra_allowed_origins: tuple[str, ...] = ()
     trusted_proxies: tuple[IPv4Network | IPv6Network, ...] = ()
+    telemetry_export: bool = False
+    """Send traces, metrics and logs over OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is set)."""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> Settings:
@@ -124,7 +131,24 @@ class Settings:
             templates_dir=templates_dir,
             extra_allowed_origins=cls._split(_env(environ, "EXTRA_ALLOWED_ORIGINS")),
             trusted_proxies=cls._networks(_env(environ, "TRUSTED_PROXIES")),
+            telemetry_export=cls._telemetry_export(environ),
         )
+
+    @staticmethod
+    def _telemetry_export(environ: Mapping[str, str]) -> bool:
+        if environ.get(SDK_DISABLED, "").strip().lower() == "true":
+            return False
+        if environ.get(OTLP_ENDPOINT, "").strip():
+            return True
+        # Fail loudly: a backend guide may give only per-signal endpoints, and export would
+        # otherwise stay off without a word.
+        signal_only = [name for name in SIGNAL_ENDPOINTS if environ.get(name, "").strip()]
+        if signal_only:
+            raise RuntimeError(
+                f"{', '.join(signal_only)} set without {OTLP_ENDPOINT}: set {OTLP_ENDPOINT} "
+                "to turn telemetry export on"
+            )
+        return False
 
     @staticmethod
     def _split(raw: str) -> tuple[str, ...]:

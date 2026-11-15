@@ -1,4 +1,4 @@
-APP := src/dispytchr/asgi.py
+APP := dispytchr.asgi:app
 HOST ?= 127.0.0.1
 PORT ?= 8000
 DB_CONTAINER ?= dispytchr-db
@@ -30,11 +30,12 @@ dev: export DISPYTCHR_SMTP_SECURITY ?= none
 dev: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
 dev: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
 dev: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
+# `--no-access-log`: the access log writes the client IP, which must never be logged.
 dev:
-	uv run fastapi dev $(APP) --host $(HOST) --port $(PORT)
+	uv run uvicorn $(APP) --reload --reload-dir src --no-access-log --host $(HOST) --port $(PORT)
 
 run:
-	uv run fastapi run $(APP) --host $(HOST) --port $(PORT)
+	uv run uvicorn $(APP) --no-access-log --host $(HOST) --port $(PORT)
 
 db-up:
 	docker run -d --name $(DB_CONTAINER) -p $(DB_PORT):5432 \

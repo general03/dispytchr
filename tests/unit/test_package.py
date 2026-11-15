@@ -1,3 +1,4 @@
+import logging
 import sys
 from collections.abc import Iterator
 from ipaddress import ip_network
@@ -7,10 +8,12 @@ import pytest
 
 import dispytchr
 from dispytchr.adapters.outbound.email.templates import EXAMPLE_TEMPLATES_DIR
+from dispytchr.adapters.outbound.telemetry.setup import Telemetry
 from dispytchr.application.use_cases import UseCases
 from dispytchr.bootstrap import Application, bootstrap
 from dispytchr.domain.errors import DomainError, InvalidSource
 from dispytchr.settings import Settings, SmtpSettings
+from tests.unit.in_memory_telemetry import InMemoryTelemetry
 
 DATABASE_URL = "postgresql+psycopg://u:p@db:5432/d"
 SMTP = SmtpSettings(host="localhost", sender="hello@sender.example")
@@ -35,6 +38,49 @@ def test_bootstrap_builds_use_cases() -> None:
     assert isinstance(application, Application)
     assert isinstance(application.use_cases, UseCases)
     assert application.sources.get("example-signup")
+
+
+@pytest.fixture
+def dispytchr_logger() -> logging.Logger:
+    return logging.getLogger("dispytchr")
+
+
+def example_settings(telemetry_export: bool = False) -> Settings:
+    return Settings(
+        database_url=DATABASE_URL,
+        smtp=SMTP,
+        sources_module=EXAMPLE_SOURCES,
+        templates_dir=str(EXAMPLE_TEMPLATES_DIR),
+        telemetry_export=telemetry_export,
+    )
+
+
+def test_bootstrap_twice_in_a_row(dispytchr_logger: logging.Logger) -> None:
+    first, second = bootstrap(example_settings()), bootstrap(example_settings())
+
+    assert first.use_cases is not second.use_cases
+    assert [h.name for h in dispytchr_logger.handlers] == ["dispytchr.stderr"]
+
+
+def test_bootstrap_without_export_uses_no_op_telemetry(dispytchr_logger: logging.Logger) -> None:
+    application = bootstrap(example_settings())
+
+    disabled = Telemetry.disabled()
+    assert type(application.tracer_provider) is type(disabled.tracer_provider)
+    assert type(application.meter_provider) is type(disabled.meter_provider)
+
+
+def test_bootstrap_with_export_uses_otlp_telemetry(
+    monkeypatch: pytest.MonkeyPatch, dispytchr_logger: logging.Logger
+) -> None:
+    memory = InMemoryTelemetry.new()
+    monkeypatch.setattr(Telemetry, "otlp", classmethod(lambda cls: memory.telemetry))
+
+    application = bootstrap(example_settings(telemetry_export=True))
+
+    assert application.tracer_provider is memory.telemetry.tracer_provider
+    assert application.meter_provider is memory.telemetry.meter_provider
+    assert [h.name for h in dispytchr_logger.handlers] == ["dispytchr.stderr", "dispytchr.export"]
 
 
 def test_domain_error_is_an_exception() -> None:

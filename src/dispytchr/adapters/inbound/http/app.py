@@ -10,6 +10,7 @@ from dispytchr.adapters.inbound.http.protection import (
 )
 from dispytchr.adapters.inbound.http.routers import health, requests
 from dispytchr.adapters.inbound.http.settings import HttpSettings
+from dispytchr.adapters.inbound.http.unhandled_error import UnhandledErrorMiddleware
 from dispytchr.application.ports.outbound.id_generator import IdGenerator
 from dispytchr.application.ports.outbound.source_catalog import SourceCatalog
 from dispytchr.application.use_cases import UseCases
@@ -41,6 +42,7 @@ def create_app(
         max_bytes=settings.max_submission_bytes,
         path_prefix=f"{requests.PREFIX}/",
     )
+    app.add_middleware(UnhandledErrorMiddleware)
     # Added last, so outermost: error responses (403, 413, 429...) carry CORS headers
     # and browser clients can read them.
     app.add_middleware(

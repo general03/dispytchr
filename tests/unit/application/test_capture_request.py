@@ -15,6 +15,7 @@ from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.source import Source
 from tests.unit.fakes import (
     FakeActionDispatcher,
+    FakeCaptureObserver,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
@@ -40,8 +41,17 @@ def dispatcher() -> FakeActionDispatcher:
     return FakeActionDispatcher()
 
 
+@pytest.fixture
+def observer() -> FakeCaptureObserver:
+    return FakeCaptureObserver()
+
+
 def capture_for(
-    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher, source: Source
+    store: FakeStore,
+    clock: FixedClock,
+    dispatcher: FakeActionDispatcher,
+    source: Source,
+    observer: FakeCaptureObserver | None = None,
 ) -> CaptureRequestPort:
     return CaptureRequest(
         sources=FakeSourceCatalog([source]),
@@ -49,14 +59,18 @@ def capture_for(
         clock=clock,
         ids=SequentialIds(),
         actions=dispatcher,
+        observer=observer or FakeCaptureObserver(),
     )
 
 
 @pytest.fixture
 def capture(
-    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher
+    store: FakeStore,
+    clock: FixedClock,
+    dispatcher: FakeActionDispatcher,
+    observer: FakeCaptureObserver,
 ) -> CaptureRequestPort:
-    return capture_for(store, clock, dispatcher, example_source())
+    return capture_for(store, clock, dispatcher, example_source(), observer)
 
 
 def submit(capture: CaptureRequestPort, email: str, consent: bool = False) -> None:
@@ -208,9 +222,14 @@ def test_contact_created_concurrently_is_reused(
 
 @pytest.fixture
 def welcome_capture(
-    store: FakeStore, clock: FixedClock, dispatcher: FakeActionDispatcher
+    store: FakeStore,
+    clock: FixedClock,
+    dispatcher: FakeActionDispatcher,
+    observer: FakeCaptureObserver,
 ) -> CaptureRequestPort:
-    return capture_for(store, clock, dispatcher, example_source(actions=(welcome_action(),)))
+    return capture_for(
+        store, clock, dispatcher, example_source(actions=(welcome_action(),)), observer
+    )
 
 
 def attempts_of(store: FakeStore, request: int) -> list[tuple[str, AttemptOutcome]]:
@@ -361,3 +380,66 @@ def test_action_is_sent_again_after_a_failed_attempt(
     assert len(dispatcher.runs) == 2
     assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SUCCEEDED)]
     assert result.any_failed is False
+
+
+# Observation
+
+
+def test_capture_is_reported_once(
+    capture: CaptureRequestPort, observer: FakeCaptureObserver
+) -> None:
+    result = capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+
+    assert observer.captured == [result.request_id]
+    assert observer.attempts == []
+
+
+def test_contact_created_concurrently_is_reported_once(
+    capture: CaptureRequestPort, store: FakeStore, observer: FakeCaptureObserver
+) -> None:
+    submit(capture, "alice@example.com")
+    store.stale_email_reads = 1
+
+    submit(capture, "alice@example.com")
+
+    assert observer.captured == [r.id for r in store.requests]
+
+
+def test_each_attempt_outcome_is_reported_with_its_source(
+    welcome_capture: CaptureRequestPort,
+    store: FakeStore,
+    dispatcher: FakeActionDispatcher,
+    observer: FakeCaptureObserver,
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    submit(welcome_capture, "alice@example.com")
+    dispatcher.failing = {"send-welcome"}
+    submit(welcome_capture, "bob@example.com")
+
+    assert observer.attempts == [(SourceId("example-signup"), a) for a in store.attempts]
+    assert [a.outcome for _, a in observer.attempts] == [
+        AttemptOutcome.SUCCEEDED,
+        AttemptOutcome.SKIPPED,
+        AttemptOutcome.FAILED,
+    ]
+
+
+def test_nothing_is_reported_when_storage_fails(
+    welcome_capture: CaptureRequestPort, store: FakeStore, observer: FakeCaptureObserver
+) -> None:
+    store.fail_on_add_request = True
+
+    with pytest.raises(StorageFailure):
+        submit(welcome_capture, "alice@example.com")
+
+    assert observer.captured == []
+    assert observer.attempts == []
+
+
+def test_nothing_is_reported_for_an_invalid_email(
+    capture: CaptureRequestPort, observer: FakeCaptureObserver
+) -> None:
+    with pytest.raises(InvalidEmail):
+        submit(capture, "not-an-email")
+
+    assert observer.captured == []

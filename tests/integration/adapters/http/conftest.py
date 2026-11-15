@@ -10,6 +10,7 @@ from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from tests.unit.fakes import (
     FakeActionDispatcher,
+    FakeCaptureObserver,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
@@ -39,6 +40,11 @@ def dispatcher() -> FakeActionDispatcher:
 
 
 @pytest.fixture
+def observer() -> FakeCaptureObserver:
+    return FakeCaptureObserver()
+
+
+@pytest.fixture
 def settings() -> HttpSettings:
     return HttpSettings()
 
@@ -48,6 +54,7 @@ def app(
     store: FakeStore,
     sources: FakeSourceCatalog,
     dispatcher: FakeActionDispatcher,
+    observer: FakeCaptureObserver,
     clock: FixedClock,
     settings: HttpSettings,
 ) -> FastAPI:
@@ -58,6 +65,7 @@ def app(
         clock=clock,
         ids=ids,
         actions=dispatcher,
+        observer=observer,
     )
     return create_app(
         UseCases(capture_request=capture), sources=sources, ids=ids, settings=settings

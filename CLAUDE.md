@@ -45,7 +45,7 @@ Détails et raisons : `docs/architecture.md` et les ADR de `docs/adr/`.
 | Domaine | `src/dispytchr/domain/` (`model/`, `services/`, `errors.py`) | entités, value objects, agrégats, règles métier, `DomainError` | toute dépendance hors stdlib, toute I/O (heure, hasard, ids compris) |
 | Application | `src/dispytchr/application/` (`ports/inbound/`, `ports/outbound/`, `use_cases/`, `services/`) | ports (`typing.Protocol`), use cases qui orchestrent le domaine, services applicatifs qui implémentent un port sortant sans techno (`EmailActionExecutor`) | dépendances tierces, Pydantic, SQLAlchemy, FastAPI |
 | Adapters entrants | `src/dispytchr/adapters/inbound/http/` | traduire HTTP en appel d'un port entrant ; protections HTTP (CORS, origine, rate limit, honeypot, taille) | logique métier, import des adapters sortants ou de `bootstrap` |
-| Adapters sortants | `src/dispytchr/adapters/outbound/` (`postgres/`, `email/`, `in_memory/`, `system.py`) | implémenter les ports sortants avec une techno concrète | logique métier, import des adapters entrants ou de `bootstrap` |
+| Adapters sortants | `src/dispytchr/adapters/outbound/` (`postgres/`, `email/`, `in_memory/`, `telemetry/`, `system.py`) | implémenter les ports sortants avec une techno concrète | logique métier, import des adapters entrants ou de `bootstrap` |
 | Composition root | `bootstrap.py`, `asgi.py`, `settings.py`, `sources.py` | lire la config, instancier les adapters, câbler les use cases | `settings.py` et `sources.py` ne sont importés que par `bootstrap.py` ; `settings.py` n'importe que la stdlib, `sources.py` que le domaine |
 
 - Un adapter entrant peut *lire* un port sortant pour un besoin purement HTTP (origine, rate limit, CORS, honeypot),
@@ -153,7 +153,9 @@ Contexte produit :
   `openspec/config.yaml`). Utilise les commandes `/opsx:*`. Une décision importante devient un ADR dans `docs/adr/`.
 - Quand un comportement change, mets à jour la spec, `docs/architecture.md`, le `README.md` (endpoint,
   configuration) et `CHANGELOG.md` (`## [Unreleased]`, format Keep a Changelog).
-- Configuration : variables d'environnement `DISPYTCHR_*` lues par `settings.py` uniquement (`ENV_PREFIX`).
+- Configuration : variables d'environnement `DISPYTCHR_*` lues par `settings.py` uniquement (`ENV_PREFIX`). Seule
+  exception : les variables standard `OTEL_*`, lues par le SDK OpenTelemetry (`settings.py` lit seulement si
+  l'export est actif, voir ADR 0004).
 - Commandes utiles : `make db-up` / `make db-down` (PostgreSQL local), `make migrate`, `make dev`, `make check`.
 - Commits : Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`, `!` pour un
   changement cassant), signés avec `git commit -s` (DCO). Branche depuis `main` : `feat/short-description`.
@@ -163,7 +165,5 @@ Contexte produit :
 - `src/dispytchr/adapters/outbound/postgres/unit_of_work.py:25,31,58` : le même `RuntimeError("unit of work used
   outside of its `with` block")` est écrit trois fois (DRY). On pourrait le regrouper dans une méthode
   `_require_open()`.
-- Aucune journalisation : ni les captures ni les erreurs 500 ne sont tracées, donc un échec en production reste
-  invisible. À traiter dans un change dédié (sans jamais journaliser d'IP).
 - `SlidingWindowRateLimiter` garde ses compteurs en mémoire, séparément dans chaque processus. Avec plusieurs workers,
   la limite serait multipliée d'autant.

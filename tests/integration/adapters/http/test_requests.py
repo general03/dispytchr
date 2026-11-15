@@ -15,6 +15,7 @@ from dispytchr.domain.model.source import RateLimit
 from tests.unit.fakes import (
     EXAMPLE_ORIGIN,
     FakeActionDispatcher,
+    FakeCaptureObserver,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
@@ -357,7 +358,9 @@ def test_ip_is_not_persisted(client: TestClient, store: FakeStore) -> None:
 # Honeypot
 
 
-def test_bot_fills_the_honeypot(client: TestClient, store: FakeStore) -> None:
+def test_bot_fills_the_honeypot(
+    client: TestClient, store: FakeStore, observer: FakeCaptureObserver
+) -> None:
     response = client.post(
         URL, json={"email": "bot@example.com", "website": "http://spam"}, headers=ALLOWED
     )
@@ -365,6 +368,7 @@ def test_bot_fills_the_honeypot(client: TestClient, store: FakeStore) -> None:
     assert response.status_code == 201
     UUID(response.json()["request_id"])
     assert_nothing_stored(store)
+    assert observer.captured == []
 
 
 def test_honeypot_is_excluded_from_the_payload(client: TestClient, store: FakeStore) -> None:

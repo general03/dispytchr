@@ -17,7 +17,7 @@ from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
-from dispytchr.domain.model.identifiers import ContactId, SourceId
+from dispytchr.domain.model.identifiers import ContactId, RequestId, SourceId
 from dispytchr.domain.model.source import DeclaredSources, RateLimit, Source, SourceKind
 from dispytchr.domain.model.timestamp import Timestamp
 
@@ -219,3 +219,17 @@ class FakeEmailSender:
         if self.error is not None:
             raise EmailNotSent(self.error)
         self.sent.append(email)
+
+
+class FakeCaptureObserver:
+    """Records what the use case reports, in order."""
+
+    def __init__(self) -> None:
+        self.captured: list[RequestId] = []
+        self.attempts: list[tuple[SourceId, ActionAttempt]] = []
+
+    def request_captured(self, request: CustomerRequest) -> None:
+        self.captured.append(request.id)
+
+    def action_attempted(self, source_id: SourceId, attempt: ActionAttempt) -> None:
+        self.attempts.append((source_id, attempt))
