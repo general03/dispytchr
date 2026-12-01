@@ -110,6 +110,8 @@ class Settings:
     trusted_proxies: tuple[IPv4Network | IPv6Network, ...] = ()
     telemetry_export: bool = False
     """Send traces, metrics and logs over OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is set)."""
+    api_docs: bool = False
+    """Serve the OpenAPI schema, Swagger UI and ReDoc (`DISPYTCHR_API_DOCS=true`)."""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> Settings:
@@ -132,6 +134,7 @@ class Settings:
             extra_allowed_origins=cls._split(_env(environ, "EXTRA_ALLOWED_ORIGINS")),
             trusted_proxies=cls._networks(_env(environ, "TRUSTED_PROXIES")),
             telemetry_export=cls._telemetry_export(environ),
+            api_docs=cls._bool(environ, "API_DOCS"),
         )
 
     @staticmethod
@@ -149,6 +152,16 @@ class Settings:
                 "to turn telemetry export on"
             )
         return False
+
+    @staticmethod
+    def _bool(environ: Mapping[str, str], name: str) -> bool:
+        """`true` or `false` (any case); unset or empty means `false`."""
+        raw = _env(environ, name).strip().lower()
+        if raw in ("", "false"):
+            return False
+        if raw == "true":
+            return True
+        raise RuntimeError(f"{ENV_PREFIX}{name} must be true or false, got {raw!r}")
 
     @staticmethod
     def _split(raw: str) -> tuple[str, ...]:

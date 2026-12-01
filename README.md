@@ -68,6 +68,9 @@ Then open:
 - <http://127.0.0.1:8000/docs> — interactive OpenAPI documentation (Swagger UI)
 - <http://127.0.0.1:8000/redoc> — ReDoc
 
+The API docs are served only when `DISPYTCHR_API_DOCS=true`, which `make dev` and
+`make local` set. Leave it unset in production.
+
 ## Configuration
 
 Settings are read from the environment by `settings.py`. With `make`, you can also put them
@@ -87,6 +90,7 @@ DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates
 |----------|---------|---------|
 | `DISPYTCHR_DATABASE_URL` | *(required)* | PostgreSQL database, e.g. `postgresql+psycopg://dispytchr:dispytchr@localhost:5432/dispytchr` (also used by `alembic`; the `Makefile` sets this local value) |
 | `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` | *(none)* | Comma-separated origins added to every public source, e.g. `http://localhost:8080` in development |
+| `DISPYTCHR_API_DOCS` | `false` | `true` serves `/openapi.json`, `/docs` and `/redoc` (`make dev` and `make local` turn it on); keep it off in production |
 | `DISPYTCHR_TRUSTED_PROXIES` | *(none)* | Comma-separated IPs or CIDR networks allowed to set `X-Forwarded-For` (the reverse proxy) |
 | `DISPYTCHR_SMTP_HOST` | *(required)* | SMTP server used by email actions (`make dev` uses the local Mailpit) |
 | `DISPYTCHR_SMTP_FROM` | *(required)* | Sender address, e.g. `Example <hello@example.org>`; its domain is also used for the `Message-ID` |

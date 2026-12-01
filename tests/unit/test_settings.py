@@ -212,3 +212,22 @@ def test_signal_endpoint_is_ignored_when_the_sdk_is_disabled() -> None:
     }
 
     assert Settings.from_env(environ).telemetry_export is False
+
+
+def test_api_docs_are_off_when_unset() -> None:
+    assert Settings.from_env(REQUIRED).api_docs is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("", False), ("false", False), ("true", True), (" TRUE ", True)]
+)
+def test_api_docs_flag(raw: str, expected: bool) -> None:
+    settings = Settings.from_env({**REQUIRED, "DISPYTCHR_API_DOCS": raw})
+
+    assert settings.api_docs is expected
+
+
+@pytest.mark.parametrize("raw", ["yes", "1", "on"])
+def test_invalid_api_docs_flag_is_rejected_and_named(raw: str) -> None:
+    with pytest.raises(RuntimeError, match="DISPYTCHR_API_DOCS"):
+        Settings.from_env({**REQUIRED, "DISPYTCHR_API_DOCS": raw})

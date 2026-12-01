@@ -12,3 +12,5 @@ class HttpSettings:
     """Peers allowed to set `X-Forwarded-For` (e.g. the reverse proxy)."""
 
     max_submission_bytes: int = MAX_SUBMISSION_BYTES
+
+    api_docs: bool = False

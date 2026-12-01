@@ -46,6 +46,7 @@ services:
       DISPYTCHR_SMTP_FROM: dispytchr dev <dev@localhost>
       DISPYTCHR_SOURCES_MODULE: dispytchr.sources
       DISPYTCHR_TEMPLATES_DIR: src/dispytchr/adapters/outbound/email/templates
+      DISPYTCHR_API_DOCS: "true"
     ports:
       - "127.0.0.1:${PORT:-8000}:8000"
     depends_on:

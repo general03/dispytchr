@@ -262,7 +262,7 @@ adapters/inbound/http/
 ├── errors.py         # DomainError -> HTTP response (UnknownSource 404, others 422);
 │                     # SubmissionFailed (an action failed) -> 503 SubmissionFailedResponse
 ├── protection.py     # body size limit, client IP behind proxies, rate limiter
-├── settings.py       # HttpSettings (trusted proxies, body limit)
+├── settings.py       # HttpSettings (trusted proxies, body limit, API docs on or off)
 ├── telemetry.py      # instrument_app: request spans and HTTP metrics, /health excluded
 ├── unhandled_error.py # UnhandledErrorMiddleware: plain 500, error logged without its message
 ├── routers/          # one APIRouter per resource
@@ -277,6 +277,8 @@ adapters/inbound/http/
 - Every route declares a response model for each status it can answer, so the OpenAPI
   document is the full contract. Errors are always `ErrorResponse` (`{"detail": str}`),
   request validation errors included.
+- The OpenAPI document and its pages (`/openapi.json`, `/docs`, `/redoc`) are served only
+  when `DISPYTCHR_API_DOCS=true` (`HttpSettings.api_docs`); tests read `app.openapi()`.
 - Routers stay thin: validate input with a Pydantic schema, map it to domain objects,
   call the use case through `UseCasesDep`, map the result back to a response schema.
 - Pydantic models are DTOs of the HTTP contract, not domain models: the domain keeps its
