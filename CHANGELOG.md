@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Docker image: Debian security updates are applied at build time, and pip is removed from
+  the runtime image (its bundled urllib3, msgpack and setuptools had known CVEs).
+
 ### Added
 
 - Observability with OpenTelemetry: one trace per request (with spans for SQL statements,

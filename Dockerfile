@@ -14,7 +14,13 @@ COPY src ./src
 RUN chmod -R a+rX src && uv sync --locked --no-dev
 
 FROM python:3.14-slim
-RUN useradd --system --no-create-home --uid 10001 dispytchr
+# Debian security fixes released after the Python image was built. pip is not used at run
+# time, and the libraries it bundles (urllib3, msgpack, setuptools) carry their own CVEs.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
+    && useradd --system --no-create-home --uid 10001 dispytchr
 WORKDIR /app
 COPY --from=build /app/.venv ./.venv
 COPY --from=build /app/src ./src
