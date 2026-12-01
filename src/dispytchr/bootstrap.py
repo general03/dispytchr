@@ -84,7 +84,7 @@ def bootstrap(settings: Settings | None = None) -> Application:
         use_cases=UseCases(capture_request=capture_request),
         sources=sources,
         ids=ids,
-        http=HttpSettings(trusted_proxies=settings.trusted_proxies),
+        http=HttpSettings(trusted_proxies=settings.trusted_proxies, api_docs=settings.api_docs),
         tracer_provider=telemetry.tracer_provider,
         meter_provider=telemetry.meter_provider,
     )

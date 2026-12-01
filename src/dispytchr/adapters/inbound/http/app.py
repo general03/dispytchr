@@ -24,7 +24,18 @@ def create_app(
     settings: HttpSettings | None = None,
 ) -> FastAPI:
     settings = settings or HttpSettings()
-    app = FastAPI(title="dispytchr", version=dispytchr.__version__)
+    config_docs = {}
+    if not settings.api_docs:
+        config_docs = {
+            "openapi_url": None,
+            "docs_url": None,
+            "redoc_url": None,
+        }
+    app = FastAPI(
+        title="dispytchr",
+        version=dispytchr.__version__,
+        **config_docs
+    )
     app.state.context = HttpContext(
         use_cases=use_cases,
         sources=sources,

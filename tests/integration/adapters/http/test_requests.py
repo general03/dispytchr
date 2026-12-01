@@ -381,10 +381,9 @@ def test_honeypot_is_excluded_from_the_payload(client: TestClient, store: FakeSt
 # Contract
 
 
-def test_openapi_documents_every_status(client: TestClient) -> None:
-    operation = client.get("/openapi.json").json()["paths"][
-        URL.replace("example-signup", "{source_id}")
-    ]["post"]
+def test_openapi_documents_every_status(app: FastAPI) -> None:
+    # Read from the app: the schema is built even when its route is not served.
+    operation = app.openapi()["paths"][URL.replace("example-signup", "{source_id}")]["post"]
 
     assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429", "503"}
 

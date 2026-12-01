@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking**: the API docs (`/openapi.json`, `/docs`, `/redoc`) are no longer served by
+  default: set `DISPYTCHR_API_DOCS=true` to serve them. `make dev` and `make local` turn them on.
 - Docker image: Debian security updates are applied at build time, and pip is removed from
   the runtime image (its bundled urllib3, msgpack and setuptools had known CVEs).
 

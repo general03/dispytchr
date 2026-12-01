@@ -131,6 +131,13 @@ def test_extra_origins_reach_the_catalog_and_http_settings() -> None:
     assert application.http.trusted_proxies == (ip_network("127.0.0.1"),)
 
 
+@pytest.mark.parametrize("api_docs", [False, True])
+def test_api_docs_setting_reaches_http_settings(api_docs: bool) -> None:
+    application = bootstrap(dataclasses.replace(example_settings(), api_docs=api_docs))
+
+    assert application.http.api_docs is api_docs
+
+
 OWN_SOURCES = """
 from datetime import timedelta
 
