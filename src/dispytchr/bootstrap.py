@@ -1,5 +1,6 @@
 """Composition root: wires adapters to ports from the settings."""
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ from dispytchr.application.services.email_action_executor import EmailActionExec
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from dispytchr.settings import Settings
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +79,7 @@ def bootstrap(settings: Settings | None = None) -> Application:
         ),
         observer=OtelCaptureObserver(telemetry.meter_provider),
     )
+    _log_start(settings, sources)
     return Application(
         use_cases=UseCases(capture_request=capture_request),
         sources=sources,
@@ -83,4 +87,20 @@ def bootstrap(settings: Settings | None = None) -> Application:
         http=HttpSettings(trusted_proxies=settings.trusted_proxies),
         tracer_provider=telemetry.tracer_provider,
         meter_provider=telemetry.meter_provider,
+    )
+
+
+def _log_start(settings: Settings, sources: SourceCatalog) -> None:
+    """Say where emails go, so a missing email is not blamed on the wrong server.
+
+    Never logs an address, nor the SMTP username or password.
+    """
+    _logger.info(
+        "application started",
+        extra={
+            "sources": ",".join(source.id.value for source in sources.all()),
+            "smtp_server": f"{settings.smtp.host}:{settings.smtp.port}",
+            "smtp_security": settings.smtp.security,
+            "telemetry_export": settings.telemetry_export,
+        },
     )

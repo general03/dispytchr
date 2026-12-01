@@ -290,6 +290,11 @@ dispytchr reports traces, metrics and logs with OpenTelemetry, and exports them 
 OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (see
 [ADR 0004](adr/0004-opentelemetry-observability.md)).
 
+Besides the records of the flow below, `bootstrap()` logs `application started` with the
+SMTP server and its security mode (never an address or the login), and `SmtpEmailSender`
+logs `email accepted` once the SMTP server took a message. A missing email after that
+record is a delivery problem (spam filter, bounce), not a sending one.
+
 ```
 asgi.py
   application = bootstrap()                      builds Telemetry from settings.telemetry_export

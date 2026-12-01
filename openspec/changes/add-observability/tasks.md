@@ -20,6 +20,8 @@
 - [x] 4.1 `instrument_app(app, tracer_provider, meter_provider)` with `/health` excluded; integration test on `create_app(fakes)` with in-memory exporters: request span named after the route template with its status code, no span for `/health`, `http.server.request.duration` recorded for `201`, `429` and `503`
 - [x] 4.2 `UnhandledErrorMiddleware` inside CORS: plain `500 Internal Server Error`, `error` record with exception type, frames and trace id, no message, not re-raised; integration test with a use case that raises an error quoting an email
 
+- [x] 4.3 `application started` record from `bootstrap()` (source ids, SMTP server, security, telemetry export; no address, username or password) and `email accepted` record from `SmtpEmailSender` (SMTP server, no recipient); unit test in `test_package.py` and integration test against Mailpit
+
 ## 5. Wiring and server
 
 - [x] 5.1 `Settings.telemetry_export` (`OTEL_EXPORTER_OTLP_ENDPOINT` set and `OTEL_SDK_DISABLED` not `true`); unit tests in `test_settings.py` for unset, set, and disabled

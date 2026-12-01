@@ -11,19 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Observability with OpenTelemetry: one trace per request (with spans for SQL statements,
   actions and email sends), metrics (captured requests, action attempts per outcome,
-  action duration, HTTP request duration per route and status code) and log records per
-  capture, action attempt and unhandled error, linked to their trace. Logs always go to
+  action duration, HTTP request duration per route and status code) and log records at
+  start-up (where emails go), per capture, action attempt, email accepted by the SMTP
+  server and unhandled error, linked to their trace. Logs always go to
   standard error; everything is exported over OTLP/HTTP only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set (standard `OTEL_*` variables, e.g. for SigNoz). No
   IP address, email, request body, header value or exception message is reported.
 - ADR 0004 (OpenTelemetry observability).
+- `make` targets load the settings of a git-ignored `.env` file (or `ENV_FILE=path`).
 - Action dispatch: each source declares the actions to run once a request is captured. Every attempt is recorded (`succeeded`, `failed` with an
   error summary, or `skipped`) in the new `action_attempts` table (migration `0002`).
 - Email action sent over SMTP (stdlib `smtplib`, STARTTLS or SSL, timeout), with
   text and HTML templates. Each email action has a per-contact cooldown.
 - Configuration from `DISPYTCHR_SMTP_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`,
-  `_SECURITY`, `_FROM` and `_TIMEOUT`; `make mail-up` and `make mail-down` run Mailpit for
-  local development, used by `make dev`.
+  `_SECURITY`, `_FROM` and `_TIMEOUT`; Mailpit for local development, used by `make dev`.
 - Your own configuration stays outside the repository: `DISPYTCHR_SOURCES_MODULE` names
   the module that declares your sources, `DISPYTCHR_TEMPLATES_DIR` the directory of your
   email templates. Both are required; dispytchr ships an example of both
@@ -36,7 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-IP sliding-window rate limit (429 with `Retry-After`), honeypot field `website`,
   4 KiB body limit (413).
 - PostgreSQL storage with SQLAlchemy Core, psycopg 3 and Alembic migrations;
-  `make db-up`, `make db-down` and `make migrate` for local development.
+  `make migrate` for local development.
+- `compose.yml` with PostgreSQL (data kept in a volume) and Mailpit for local
+  development (`docker compose up -d --wait`).
+- `Dockerfile` (non-root, dependencies from `uv.lock`) and `make local`, which runs
+  PostgreSQL, Mailpit and dispytchr in Compose after the migrations; `make logs` follows
+  the app's logs, `make clear-cooldown [EMAIL=...]` (`scripts/clear-cooldown.sh`)
+  clears the cooldown in the local database for testing, and `make down` stops them.
+  Your own sources go in a git-ignored `compose.override.yml`.
 - Configuration from `DISPYTCHR_DATABASE_URL`, `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` and
   `DISPYTCHR_TRUSTED_PROXIES`.
 - ADRs 0001 (hexagonal architecture), 0002 (FastAPI inbound adapter) and 0003

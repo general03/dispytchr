@@ -1,3 +1,4 @@
+import logging
 import smtplib
 import ssl
 from email.errors import MessageError
@@ -8,6 +9,8 @@ from enum import StrEnum
 from typing import Self
 
 from dispytchr.application.ports.outbound.email_sender import EmailNotSent, OutgoingEmail
+
+_logger = logging.getLogger(__name__)
 
 
 class SmtpSecurity(StrEnum):
@@ -79,6 +82,7 @@ class SmtpEmailSender:
             raise EmailNotSent(self.error_summary(error)) from error
         finally:
             self._quit(smtp)
+        _logger.info("email accepted", extra={"smtp_server": f"{self._host}:{self._port}"})
 
     def _connect(self) -> smtplib.SMTP:
         if self._security is SmtpSecurity.SSL:

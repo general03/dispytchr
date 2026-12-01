@@ -50,12 +50,17 @@ git clone https://github.com/general03/dispytchr.git
 cd dispytchr
 uv sync
 
-make db-up        # PostgreSQL 17 in Docker on :5432 (requires Docker)
-make mail-up      # Mailpit in Docker: SMTP on :1025, web UI on http://localhost:8025
+docker compose up -d --wait   # PostgreSQL 17 on :5432 and Mailpit (SMTP on :1025,
+                              # web UI on http://localhost:8025), requires Docker
 make migrate      # alembic upgrade head
 make dev          # development server, auto-reload on :8000, emails sent to Mailpit
 make run          # production mode (uvicorn, no access log)
 ```
+
+Or run everything in Docker: `make local` builds the image from the `Dockerfile`, starts
+PostgreSQL and Mailpit, applies the migrations, then serves dispytchr on
+<http://127.0.0.1:8000> with the example source. `make down` stops it all; the database
+stays in a volume until `docker compose down -v`.
 
 Then open:
 
@@ -65,7 +70,18 @@ Then open:
 
 ## Configuration
 
-Settings are read from the environment by `settings.py`:
+Settings are read from the environment by `settings.py`. With `make`, you can also put them
+in a `.env` file at the root of the repository (git-ignored), one `NAME=value` per line:
+
+```dotenv
+PYTHONPATH=/path/to/my_config
+DISPYTCHR_SOURCES_MODULE=my_config.sources
+DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates
+```
+
+`make` reads this file itself, so write values without quotes, write `$` as `$$`, and keep
+`#` out of values (it starts a comment). Values in `.env` win over the shell environment;
+`make dev NAME=value` wins over `.env`. `ENV_FILE=path` reads another file.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -103,6 +119,21 @@ DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates \
 make dev
 ```
 
+With `make local`, put your configuration in a `compose.override.yml` next to `compose.yml`
+(git-ignored, merged by Compose). Mounting the directory at the same path lets the
+container use the paths of your `.env`:
+
+```yaml
+services:
+  app:
+    environment:
+      PYTHONPATH: ${PYTHONPATH}
+      DISPYTCHR_SOURCES_MODULE: ${DISPYTCHR_SOURCES_MODULE}
+      DISPYTCHR_TEMPLATES_DIR: ${DISPYTCHR_TEMPLATES_DIR}
+    volumes:
+      - ${PYTHONPATH}:${PYTHONPATH}:ro
+```
+
 Sources are Python (checked by mypy when you run it on your module) and are validated at
 startup: duplicate ids, an action name used by two sources, an action whose template is
 missing, or a placeholder (`$name`) without a parameter stops the application. Changing
@@ -114,7 +145,8 @@ The rate limiter is in memory: run a **single worker** process.
 ## Observability
 
 dispytchr reports traces, metrics and logs with [OpenTelemetry](https://opentelemetry.io/).
-Logs always go to standard error, one `key=value` line per record. Traces, metrics and
+Logs always go to standard error, one `key=value` line per record (with `make local`, the
+app runs in the background: follow them with `make logs`). Traces, metrics and
 logs are also sent to your observability backend (SigNoz, Grafana, Jaeger...) over
 **OTLP/HTTP**, but only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
@@ -160,7 +192,7 @@ What dispytchr reports:
 | `dispytchr.requests.captured` | counter | `dispytchr.source.id` |
 | `dispytchr.action.attempts` | counter | `dispytchr.source.id`, `dispytchr.action.name`, `dispytchr.action.outcome` (`succeeded`, `failed`, `skipped`) |
 | `dispytchr.action.duration` | histogram (s) | `dispytchr.action.name`, `dispytchr.action.outcome` |
-| log records | logs | one per capture (`info`), per action attempt (`info`, or `warning` when it fails) and per unhandled error (`error`), with `request_id`, `source_id`, `action_name`, `outcome`, `error_summary` and the trace id |
+| log records | logs | one at start-up (`info`: source ids, SMTP server, security, `telemetry_export`), one per capture (`info`), per action attempt (`info`, or `warning` when it fails), per email accepted by the SMTP server (`info`, with the server) and per unhandled error (`error`), with `request_id`, `source_id`, `action_name`, `outcome`, `error_summary` and the trace id |
 
 No personal data is reported: no IP address, email address, request body, header value
 or exception message, whatever the instrumentation libraries record by default. An
@@ -283,6 +315,19 @@ uv run pytest --ignore=tests/integration/adapters/postgres \
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```
+
+An email action is not run again for a contact within its cooldown (the protection
+against repeated submissions). To test again right away with the same address, clear its
+cooldown in the **local** database (Compose's PostgreSQL, never another one):
+
+```bash
+make clear-cooldown EMAIL=alice@example.com   # one address
+make clear-cooldown                           # every contact
+```
+
+Both run `scripts/clear-cooldown.sh`, which you can also call directly. It starts the
+database if it is stopped, and deletes only the successful attempts, the ones that start
+a cooldown.
 
 ## Contributing
 

@@ -1,4 +1,5 @@
 import dataclasses
+import logging
 import smtplib
 import socket
 from collections.abc import Iterator
@@ -61,6 +62,29 @@ def test_message_is_delivered_with_both_parts_and_no_attachment(mailpit: Mailpit
     assert 'href="https://files.example/guide.pdf"' in str(message["HTML"])
     assert message["Attachments"] == []
     assert str(message["MessageID"]).endswith("@sender.example")
+
+
+def test_accepted_email_is_logged_without_recipient(
+    mailpit: Mailpit, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="dispytchr")
+
+    plain_sender(mailpit.host, mailpit.smtp_port).send(EMAIL)
+
+    [record] = [r for r in caplog.records if r.getMessage() == "email accepted"]
+    assert vars(record)["smtp_server"] == f"{mailpit.host}:{mailpit.smtp_port}"
+    assert "alice@example.com" not in str(vars(record))
+
+
+def test_refused_email_is_not_logged_as_accepted(
+    closed_port: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="dispytchr")
+
+    with pytest.raises(EmailNotSent):
+        plain_sender("127.0.0.1", closed_port).send(EMAIL)
+
+    assert not [r for r in caplog.records if r.getMessage() == "email accepted"]
 
 
 def test_sender_logs_in_when_a_username_is_set(mailpit: Mailpit) -> None:

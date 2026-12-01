@@ -156,7 +156,7 @@ Contexte produit :
 - Configuration : variables d'environnement `DISPYTCHR_*` lues par `settings.py` uniquement (`ENV_PREFIX`). Seule
   exception : les variables standard `OTEL_*`, lues par le SDK OpenTelemetry (`settings.py` lit seulement si
   l'export est actif, voir ADR 0004).
-- Commandes utiles : `make db-up` / `make db-down` (PostgreSQL local), `make migrate`, `make dev`, `make check`.
+- Commandes utiles : `make local` / `make down` (PostgreSQL, Mailpit et l'app dans Docker, `compose.yml`), `docker compose up -d --wait` (PostgreSQL et Mailpit seuls, pour `make dev`), `make migrate`, `make dev`, `make check`.
 - Commits : Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`, `!` pour un
   changement cassant), signés avec `git commit -s` (DCO). Branche depuis `main` : `feat/short-description`.
 

@@ -102,10 +102,22 @@ each action run and of each HTTP request per route, method and status code.
 
 ### Requirement: Operation logs
 
-The system SHALL write one log record per stored request, per action attempt and per
-unhandled error. Each record MUST carry the request id, source and action it concerns, and
-the trace it belongs to. Logs MUST always go to standard error, and to the backend when
-export is on.
+The system SHALL write one log record at start-up, per stored request, per action
+attempt, per email accepted by the SMTP server and per unhandled error. Each record MUST
+carry the request id, source and action it concerns, and the trace it belongs to. Logs
+MUST always go to standard error, and to the backend when export is on.
+
+#### Scenario: Start-up logged
+
+- **WHEN** the application starts
+- **THEN** an info record holds the source ids, the SMTP server, its security mode and
+  whether telemetry is exported
+- **AND** it holds neither the sender address, nor the SMTP username, nor the password
+
+#### Scenario: Email acceptance logged
+
+- **WHEN** the SMTP server accepts an email
+- **THEN** an info record holds the SMTP server, without the recipient address
 
 #### Scenario: Capture logged
 

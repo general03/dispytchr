@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import sys
 from collections.abc import Iterator
@@ -53,6 +54,33 @@ def example_settings(telemetry_export: bool = False) -> Settings:
         templates_dir=str(EXAMPLE_TEMPLATES_DIR),
         telemetry_export=telemetry_export,
     )
+
+
+def test_bootstrap_logs_where_emails_go(capsys: pytest.CaptureFixture[str]) -> None:
+    settings = dataclasses.replace(
+        example_settings(),
+        smtp=SmtpSettings(
+            host="smtp.example",
+            port=465,
+            sender="hello@sender.example",
+            security="ssl",
+            username="login-name",
+            password="secret-password",
+        ),
+    )
+
+    bootstrap(settings)
+
+    [line] = [
+        line for line in capsys.readouterr().err.splitlines() if "application started" in line
+    ]
+    assert "sources=example-signup" in line
+    assert "smtp_server=smtp.example:465" in line
+    assert "smtp_security=ssl" in line
+    assert "hello@sender.example" not in line
+    assert "telemetry_export=False" in line
+    assert "login-name" not in line
+    assert "secret-password" not in line
 
 
 def test_bootstrap_twice_in_a_row(dispytchr_logger: logging.Logger) -> None:

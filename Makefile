@@ -1,19 +1,27 @@
 APP := dispytchr.asgi:app
 HOST ?= 127.0.0.1
 PORT ?= 8000
-DB_CONTAINER ?= dispytchr-db
 DB_PORT ?= 5432
-MAIL_CONTAINER ?= dispytchr-mail
 MAIL_SMTP_PORT ?= 1025
 MAIL_UI_PORT ?= 8025
+# Read by `compose.yml` for its published ports.
+export PORT DB_PORT MAIL_SMTP_PORT MAIL_UI_PORT
+
+# Your local settings, in `.env` (git-ignored): one `NAME=value` per line, without quotes.
+# Make reads the file itself: write `$` as `$$`, and `#` starts a comment.
+# They win over the shell environment; `make dev NAME=value` wins over them.
+ENV_FILE ?= .env
+-include $(ENV_FILE)
+export $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=.*/\1/p' $(ENV_FILE) 2>/dev/null)
+
 DISPYTCHR_DATABASE_URL ?= postgresql+psycopg://dispytchr:dispytchr@localhost:$(DB_PORT)/dispytchr
 export DISPYTCHR_DATABASE_URL
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock dev run db-up db-down mail-up mail-down migrate test lint format typecheck check clean
+.PHONY: help install lock dev run local logs clear-cooldown down migrate test lint format typecheck check clean
 
 help:
-	@grep -E '^[a-z-]+:' $(MAKEFILE_LIST) | cut -d: -f1 | sort -u
+	@grep -E '^[a-z-]+:' $(firstword $(MAKEFILE_LIST)) | cut -d: -f1 | sort -u
 
 install:
 	uv sync
@@ -22,7 +30,8 @@ install:
 lock:
 	uv lock
 
-# `make dev` serves the example sources and sends emails to the local Mailpit (`make mail-up`),
+# `make dev` serves the example sources and sends emails to the local Mailpit (start it with
+# `docker compose up -d --wait`, PostgreSQL included),
 # unless DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR and DISPYTCHR_SMTP_* are set.
 dev: export DISPYTCHR_SMTP_HOST ?= localhost
 dev: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
@@ -37,22 +46,19 @@ dev:
 run:
 	uv run uvicorn $(APP) --no-access-log --host $(HOST) --port $(PORT)
 
-db-up:
-	docker run -d --name $(DB_CONTAINER) -p $(DB_PORT):5432 \
-		-e POSTGRES_USER=dispytchr -e POSTGRES_PASSWORD=dispytchr -e POSTGRES_DB=dispytchr \
-		postgres:17-alpine
-	until docker exec $(DB_CONTAINER) pg_isready -U dispytchr -q; do sleep 1; done
+local:
+	docker compose --profile app up --build --wait
+	@echo "dispytchr: http://localhost:$(PORT), Mailpit: http://localhost:$(MAIL_UI_PORT)"
+	docker compose logs -f app
 
-db-down:
-	docker rm -f $(DB_CONTAINER)
+logs:
+	docker compose logs -f app
 
-mail-up:
-	docker run -d --name $(MAIL_CONTAINER) -p $(MAIL_SMTP_PORT):1025 -p $(MAIL_UI_PORT):8025 \
-		axllent/mailpit:v1.27
-	@echo "Mailpit: http://localhost:$(MAIL_UI_PORT)"
+clear-cooldown:
+	scripts/clear-cooldown.sh $(if $(EMAIL),"$(EMAIL)")
 
-mail-down:
-	docker rm -f $(MAIL_CONTAINER)
+down:
+	docker compose --profile app down
 
 migrate:
 	uv run alembic upgrade head

@@ -175,8 +175,13 @@ Alternatives:
   standard error. With export on, it also adds the `LoggingHandler` of
   `opentelemetry-instrumentation-logging` with the `Telemetry`'s logger provider. That handler links each record to the
   current trace and span.
+- `bootstrap()` logs `application started` with the source ids, the SMTP server
+  (`host:port`), its security mode and `telemetry_export`, so the logs show at once
+  where emails go. It never logs an address, nor the SMTP username or password.
+- `SmtpEmailSender` logs `email accepted` with the SMTP server once the server took the
+  message: a missing email is then a delivery problem (spam, bounce), not a sending one.
 - Records hold only `request_id`, `source_id`, `action_name`, `outcome` and
-  `error_summary`. `error_summary` is already a fixed text without any address
+  `error_summary`, plus the two records above. `error_summary` is already a fixed text without any address
   (`SmtpEmailSender.error_summary`).
 - Unhandled errors: a new pure-ASGI `UnhandledErrorMiddleware` in the HTTP adapter, inside
   CORS, catches the exception and logs `error` with `exception.type` and

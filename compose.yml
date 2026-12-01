@@ -1,0 +1,63 @@
+name: dispytchr
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dispytchr
+      POSTGRES_PASSWORD: dispytchr
+      POSTGRES_DB: dispytchr
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dispytchr", "-d", "dispytchr"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  mail:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "${MAIL_SMTP_PORT:-1025}:1025"
+      - "${MAIL_UI_PORT:-8025}:8025"
+
+  migrate:
+    profiles: [app]
+    build: .
+    image: dispytchr:local
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DISPYTCHR_DATABASE_URL: postgresql+psycopg://dispytchr:dispytchr@db:5432/dispytchr
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    profiles: [app]
+    image: dispytchr:local
+    pull_policy: never
+    environment:
+      DISPYTCHR_DATABASE_URL: postgresql+psycopg://dispytchr:dispytchr@db:5432/dispytchr
+      DISPYTCHR_SMTP_HOST: mail
+      DISPYTCHR_SMTP_PORT: "1025"
+      DISPYTCHR_SMTP_SECURITY: none
+      DISPYTCHR_SMTP_FROM: dispytchr dev <dev@localhost>
+      DISPYTCHR_SOURCES_MODULE: dispytchr.sources
+      DISPYTCHR_TEMPLATES_DIR: src/dispytchr/adapters/outbound/email/templates
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mail:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  db-data:
