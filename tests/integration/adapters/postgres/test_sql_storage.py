@@ -14,15 +14,18 @@ from dispytchr.adapters.outbound.postgres.tables import (
     contacts,
     customer_requests,
     metadata,
+    pending_actions,
 )
 from dispytchr.application.ports.inbound.capture_request import IncomingCustomerRequest
 from dispytchr.application.ports.outbound.storage import ContactAlreadyExists, UnitOfWorkFactory
 from dispytchr.application.use_cases.capture_request import CaptureRequest
+from dispytchr.application.use_cases.run_pending_actions import LEASE, RunPendingActions
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import ConsentProof, ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 from dispytchr.domain.model.timestamp import Timestamp
 from tests.unit.fakes import (
     FakeActionDispatcher,
@@ -31,6 +34,7 @@ from tests.unit.fakes import (
     FixedClock,
     SequentialIds,
     example_source,
+    welcome_action,
 )
 
 pytestmark = pytest.mark.integration
@@ -215,6 +219,8 @@ def test_repositories_are_unavailable_outside_the_block(engine: Engine) -> None:
     with pytest.raises(RuntimeError):
         uow.attempts  # noqa: B018
     with pytest.raises(RuntimeError):
+        uow.pending_actions  # noqa: B018
+    with pytest.raises(RuntimeError):
         uow.commit()
 
 
@@ -224,7 +230,6 @@ def test_capture_use_case_on_postgres(engine: Engine, unit_of_work: UnitOfWorkFa
         unit_of_work=unit_of_work,
         clock=FixedClock(),
         ids=SequentialIds(),
-        actions=FakeActionDispatcher(),
         observer=FakeCaptureObserver(),
     )
 
@@ -332,3 +337,160 @@ def test_attempt_stores_no_address(engine: Engine, unit_of_work: UnitOfWorkFacto
 
     assert "alice@example.com" not in repr(dict(row))
     assert row["outcome"] == AttemptOutcome.FAILED.value
+
+
+def test_contact_and_request_are_found_by_id(unit_of_work: UnitOfWorkFactory) -> None:
+    contact = alice()
+    store_requests(unit_of_work, contact, 1)
+
+    with unit_of_work() as uow:
+        assert uow.contacts.get(contact.id).email == contact.email
+        assert uow.requests.get(RequestId(uuid(101))).contact_id == contact.id
+        with pytest.raises(LookupError):
+            uow.contacts.get(ContactId(uuid(999)))
+        with pytest.raises(LookupError):
+            uow.requests.get(RequestId(uuid(999)))
+
+
+# Pending actions
+
+
+def queue(unit_of_work: UnitOfWorkFactory, *pending: PendingAction) -> None:
+    with unit_of_work() as uow:
+        for p in pending:
+            uow.pending_actions.add(p)
+        uow.commit()
+
+
+def claim(unit_of_work: UnitOfWorkFactory, now: Timestamp) -> PendingAction | None:
+    with unit_of_work() as uow:
+        claimed = uow.pending_actions.claim_due(now, LEASE)
+        uow.commit()
+    return claimed
+
+
+def test_pending_action_round_trip(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    pending = PendingAction(RequestId(uuid(101)), "send-welcome", 2, at(5), 3, "smtp timeout")
+    queue(unit_of_work, pending)
+
+    assert claim(unit_of_work, at(5)) == pending
+
+
+def test_claims_oldest_due_first_then_declared_order(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1, 2)
+    first, second = RequestId(uuid(101)), RequestId(uuid(102))
+    queue(
+        unit_of_work,
+        PendingAction.queue(second, "send-welcome", 0, at(2)),
+        PendingAction.queue(first, "second", 1, at(1)),
+        PendingAction.queue(first, "first", 0, at(1)),
+    )
+
+    claimed = [claim(unit_of_work, at(10)) for _ in range(4)]
+
+    assert [(c.request_id, c.action_name) if c else None for c in claimed] == [
+        (first, "first"),
+        (first, "second"),
+        (second, "send-welcome"),
+        None,
+    ]
+
+
+def test_action_not_due_yet_is_not_claimed(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    queue(unit_of_work, PendingAction.queue(RequestId(uuid(101)), "send-welcome", 0, at(5)))
+
+    assert claim(unit_of_work, at(4)) is None
+    assert claim(unit_of_work, at(5)) is not None
+
+
+def test_claimed_action_is_free_again_after_its_lease(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    queue(unit_of_work, PendingAction.queue(RequestId(uuid(101)), "send-welcome", 0, NOW))
+    assert claim(unit_of_work, NOW) is not None
+
+    leased_until = Timestamp(NOW.value + LEASE)
+    assert claim(unit_of_work, leased_until) is None
+    assert claim(unit_of_work, Timestamp(leased_until.value + timedelta(seconds=1))) is not None
+
+
+def test_two_workers_never_claim_the_same_action(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    queue(unit_of_work, PendingAction.queue(RequestId(uuid(101)), "send-welcome", 0, NOW))
+
+    with unit_of_work() as first, unit_of_work() as second:
+        # The first worker has not committed its claim yet: the row is still locked.
+        assert first.pending_actions.claim_due(NOW, LEASE) is not None
+        assert second.pending_actions.claim_due(NOW, LEASE) is None
+        first.commit()
+
+    assert claim(unit_of_work, NOW) is None
+
+
+def test_reschedule_stores_the_try_and_frees_the_lease(unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    queue(unit_of_work, PendingAction.queue(RequestId(uuid(101)), "send-welcome", 0, NOW))
+    claimed = claim(unit_of_work, NOW)
+    assert claimed is not None
+    retried = claimed.record_failure("smtp timeout", NOW)
+    assert retried is not None
+
+    with unit_of_work() as uow:
+        uow.pending_actions.reschedule(retried)
+        uow.commit()
+
+    assert claim(unit_of_work, retried.due_at) == retried
+
+
+def test_removed_action_is_gone(engine: Engine, unit_of_work: UnitOfWorkFactory) -> None:
+    store_requests(unit_of_work, alice(), 1)
+    pending = PendingAction.queue(RequestId(uuid(101)), "send-welcome", 0, NOW)
+    queue(unit_of_work, pending)
+
+    with unit_of_work() as uow:
+        uow.pending_actions.remove(pending)
+        uow.commit()
+
+    assert count(engine, pending_actions) == 0
+
+
+def test_pending_action_needs_a_stored_request(unit_of_work: UnitOfWorkFactory) -> None:
+    with pytest.raises(IntegrityError):
+        queue(unit_of_work, PendingAction.queue(RequestId(uuid(999)), "send-welcome", 0, NOW))
+
+
+def test_capture_then_worker_on_postgres(engine: Engine, unit_of_work: UnitOfWorkFactory) -> None:
+    sources = FakeSourceCatalog([example_source(actions=(welcome_action(),))])
+    clock = FixedClock()
+    capture = CaptureRequest(
+        sources=sources,
+        unit_of_work=unit_of_work,
+        clock=clock,
+        ids=SequentialIds(),
+        observer=FakeCaptureObserver(),
+    )
+    dispatcher = FakeActionDispatcher(failing={"send-welcome"})
+    worker = RunPendingActions(
+        sources=sources,
+        unit_of_work=unit_of_work,
+        clock=clock,
+        actions=dispatcher,
+        observer=FakeCaptureObserver(),
+    )
+    capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+    assert count(engine, pending_actions) == 1
+
+    assert worker.run_next() is True
+    assert worker.run_next() is False
+    dispatcher.failing = set()
+    clock.advance(timedelta(minutes=1))
+    assert worker.run_next() is True
+
+    assert count(engine, pending_actions) == 0
+    with unit_of_work() as uow:
+        contact = uow.contacts.get_by_email(Email("alice@example.com"))
+        assert contact is not None
+        success = uow.attempts.last_success(contact.id, "send-welcome")
+    assert success is not None
+    assert success.outcome is AttemptOutcome.SUCCEEDED

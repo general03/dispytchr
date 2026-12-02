@@ -17,7 +17,6 @@ from dispytchr.application.use_cases import UseCases
 from dispytchr.domain.model.source import RateLimit
 from tests.unit.fakes import (
     EXAMPLE_ORIGIN,
-    FakeActionDispatcher,
     FakeSourceCatalog,
     SequentialIds,
     example_source,
@@ -90,10 +89,9 @@ def test_health_check_is_not_traced(traced_client: TestClient, memory: InMemoryT
 
 
 def test_request_duration_is_recorded_per_status_code(
-    traced_client: TestClient, memory: InMemoryTelemetry, dispatcher: FakeActionDispatcher
+    traced_client: TestClient, memory: InMemoryTelemetry
 ) -> None:
     traced_client.post(URL, json=ALICE, headers=ALLOWED)
-    dispatcher.failing = {"send-welcome"}
     traced_client.post(URL, json={"email": "bob@example.com"}, headers=ALLOWED)
     traced_client.post(URL, json=ALICE, headers=ALLOWED)
     traced_client.post(URL, json=ALICE, headers=ALLOWED)
@@ -106,7 +104,7 @@ def test_request_duration_is_recorded_per_status_code(
             "http.response.status_code": status,
             "value": count,
         }
-        for status, count in ((201, 2), (429, 1), (503, 1))
+        for status, count in ((201, 3), (429, 1))
     ]
 
 
@@ -115,11 +113,16 @@ class FailingCapture:
         raise RuntimeError(f"duplicate key: Key (email)=({incoming.email}) already exists")
 
 
+class IdleWorker:
+    def run_next(self) -> bool:
+        return False
+
+
 @pytest.fixture
 def failing_client(memory: InMemoryTelemetry) -> Iterator[TestClient]:
     sources = FakeSourceCatalog([example_source()])
     app = create_app(
-        UseCases(capture_request=FailingCapture()),
+        UseCases(capture_request=FailingCapture(), run_pending_actions=IdleWorker()),
         sources=sources,
         ids=SequentialIds(),
         settings=HttpSettings(),

@@ -8,6 +8,7 @@ from dispytchr.domain.model.contact import Consent, ConsentProof, ConsentPurpose
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 from dispytchr.domain.model.timestamp import Timestamp
 
 type Row = Mapping[Any, Any]
@@ -94,6 +95,28 @@ def attempt_from_row(row: Row) -> ActionAttempt:
         attempted_at=Timestamp(row["attempted_at"]),
         outcome=AttemptOutcome(row["outcome"]),
         error_summary=row["error_summary"],
+    )
+
+
+def pending_to_row(pending: PendingAction) -> dict[str, Any]:
+    return {
+        "request_id": pending.request_id.value,
+        "action_name": pending.action_name,
+        "position": pending.position,
+        "tries": pending.tries,
+        "due_at": pending.due_at.value,
+        "last_error": pending.last_error,
+    }
+
+
+def pending_from_row(row: Row) -> PendingAction:
+    return PendingAction(
+        request_id=RequestId(row["request_id"]),
+        action_name=row["action_name"],
+        position=row["position"],
+        due_at=Timestamp(row["due_at"]),
+        tries=row["tries"],
+        last_error=row["last_error"],
     )
 
 

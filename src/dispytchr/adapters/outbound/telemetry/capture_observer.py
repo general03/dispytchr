@@ -13,12 +13,13 @@ from dispytchr.adapters.outbound.telemetry.names import (
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 
 _logger = logging.getLogger(__name__)
 
 
 class OtelCaptureObserver:
-    """Counts captures and action attempts, and logs each of them with ids only."""
+    """Counts captures and finished actions, and logs them and each failed try with ids only."""
 
     def __init__(self, meter_provider: MeterProvider) -> None:
         meter = meter_provider.get_meter(SCOPE)
@@ -57,5 +58,18 @@ class OtelCaptureObserver:
                 "action_name": attempt.action_name,
                 "outcome": attempt.outcome.value,
                 **({"error_summary": attempt.error_summary} if failed else {}),
+            },
+        )
+
+    def action_try_failed(self, source_id: SourceId, pending: PendingAction) -> None:
+        _logger.warning(
+            "action try failed",
+            extra={
+                "request_id": str(pending.request_id),
+                "source_id": source_id.value,
+                "action_name": pending.action_name,
+                "try": pending.tries,
+                "error_summary": pending.last_error,
+                "next_try_at": str(pending.due_at),
             },
         )

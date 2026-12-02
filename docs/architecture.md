@@ -8,7 +8,7 @@ plug in from the outside through explicit contracts.
 
 ```
         ┌──────────────────────── adapters ────────────────────────┐
-        │  inbound (HTTP/FastAPI)           outbound (DB, APIs...) │
+        │  inbound (HTTP, worker)           outbound (DB, APIs...) │
         │        │                                   ▲             │
         │        ▼                                   │             │
         │  ┌──────────────────── application ───────────────────┐  │
@@ -21,16 +21,16 @@ plug in from the outside through explicit contracts.
         │  │              └──────────────────────┘              │  │
         │  └────────────────────────────────────────────────────┘  │
         └──────────────────────────────────────────────────────────┘
-              bootstrap.py wires everything · asgi.py serves it
+   bootstrap.py wires everything · asgi.py serves it · worker.py runs actions
 ```
 
 | Layer | Responsibility | May import |
 |-------|----------------|------------|
 | `domain` | Entities, value objects, business rules, domain errors | stdlib, `domain` |
 | `application` | Use cases; inbound ports (offered) and outbound ports (needed); application services (`services/`, see [Application services](#application-services)) | stdlib, `domain`, `application` |
-| `adapters.inbound` | Translate an external stimulus (HTTP request) into a call to an inbound port | everything except the composition root and `adapters.outbound` |
+| `adapters.inbound` | Translate an external stimulus (HTTP request, worker loop) into a call to an inbound port | everything except the composition root and `adapters.outbound` |
 | `adapters.outbound` | Implement an outbound port with a concrete technology | everything except the composition root and `adapters.inbound` |
-| `bootstrap`, `asgi` | Composition root: build use cases with their adapters, then the FastAPI app | everything |
+| `bootstrap`, `asgi`, `worker` | Composition root: build use cases with their adapters, then the FastAPI app or the worker | everything |
 | `settings` | Settings read from `DISPYTCHR_*` environment variables, plus whether telemetry export is on (see [Observability](#observability)); imported only by `bootstrap` | stdlib |
 | `sources` | Declared request sources (configuration as code); imported only by `bootstrap` | stdlib, `domain` |
 
@@ -88,7 +88,8 @@ of the **composition root**, which sits outside the hexagon:
   email templates and the sources, builds the `EmailActionExecutor` and injects them into
   the use cases. It also builds the `Telemetry`, wraps the action dispatcher and the email
   sender in their instrumented decorators, and returns the tracer and meter providers.
-  `asgi.py` builds the FastAPI app from it and instruments it. Both may import any module.
+  `asgi.py` builds the FastAPI app from it and instruments it; `worker.py` hands the
+  `RunPendingActions` use case to the worker loop. All three may import any module.
 - `settings.py` is configuration read by `bootstrap.py` only. The sources come from the
   module named by `DISPYTCHR_SOURCES_MODULE`, loaded by the outbound adapter
   `in_memory/sources_module.load_sources` (like `email/templates.load_templates` for the
@@ -101,7 +102,7 @@ in-memory source catalog for a database one changes one line of `bootstrap.py`, 
 neither the use case nor the router.
 
 Red flags: a use case or a router importing a concrete adapter, an adapter importing
-`bootstrap`, `asgi`, `settings` or `sources`, or an inbound adapter importing an outbound
+`bootstrap`, `asgi`, `worker`, `settings` or `sources`, or an inbound adapter importing an outbound
 one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 
 ## Conventions
@@ -133,20 +134,22 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `EmailAction` (the only `Action` so far) | value object | Name, template, parameters (e.g. `link_url`) and cooldown. Raises `InvalidAction`. |
 | `DeclaredSources` | value object | All the served sources, checked as a whole: unique identifiers, and action names unique across sources (the cooldown looks attempts up by action name). Used by every `SourceCatalog`, fakes included. |
 | `DispatchPolicy` | value object | `Source.dispatch_policy`: the source's actions, in the order they run; names are unique within a source. |
-| `ActionAttempt`, `AttemptOutcome` | value objects | One run of an action for a request: `succeeded`, `failed` (with an error summary) or `skipped`. Holds no address and no message body. `is_within_cooldown(cooldown, now)` is the cooldown rule: only a success starts a cooldown. |
+| `ActionAttempt`, `AttemptOutcome` | value objects | The final outcome of an action for a request: `succeeded`, `failed` (with an error summary, after the last try) or `skipped`. Holds no address and no message body. `is_within_cooldown(cooldown, now)` is the cooldown rule: only a success starts a cooldown. |
+| `PendingAction`, `RetryPolicy` | entity, value object | An action queued for a request and not finished yet: position in the source's actions, tries so far, next due time, last error. `record_failure(error, now)` returns the action rescheduled after the policy's delay, or `None` after the last try. `RETRY_POLICY`: 5 tries, 1 minute doubling, capped at 1 hour. |
 
 ## Ports
 
 | Port | Direction | Implemented by |
 |------|-----------|----------------|
 | `CaptureRequestPort` (`IncomingCustomerRequest` → `CaptureResult`) | inbound | `CaptureRequest` use case |
+| `RunPendingActionsPort` (`run_next() -> bool`) | inbound | `RunPendingActions` use case |
 | `SourceCatalog` | outbound | `adapters/outbound/in_memory.InMemorySourceCatalog` (built from the `SOURCES` of `DISPYTCHR_SOURCES_MODULE`, loaded by `load_sources`, plus `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`) |
-| `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `attempts: ActionAttemptRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
+| `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `attempts: ActionAttemptRepository`, `pending_actions: PendingActionRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
 | `ActionDispatcher` (raises `ActionFailed`) | outbound | `application/services.EmailActionExecutor` |
 | `EmailSender` (`OutgoingEmail`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
 | `Clock` | outbound | `adapters/outbound/system.SystemClock` |
 | `IdGenerator` | outbound | `adapters/outbound/system.UuidV7Generator` |
-| `CaptureObserver` (`request_captured`, `action_attempted`) | outbound | `adapters/outbound/telemetry.OtelCaptureObserver` |
+| `CaptureObserver` (`request_captured`, `action_attempted`, `action_try_failed`) | outbound | `adapters/outbound/telemetry.OtelCaptureObserver` |
 
 A unit of work is one transaction: nothing is persisted unless `commit()` is called
 inside its `with` block. Use cases run in FastAPI's threadpool, so they receive a
@@ -165,7 +168,7 @@ an email:
 
 Why not elsewhere:
 
-- **Not a use case**: nobody calls it from outside. `CaptureRequest` only knows the
+- **Not a use case**: nobody calls it from outside. `RunPendingActions` only knows the
   `ActionDispatcher` port and does not care how an action runs.
 - **Not an adapter**: choosing the template and filling it uses no technology (stdlib
   `string.Template` only) and stays the same whatever sends the email. The SMTP adapter
@@ -193,18 +196,47 @@ CaptureRequest.execute(IncomingCustomerRequest)
        contact = uow.contacts.get_by_email(email) or Contact.new(...)
        contact.record_newsletter_consent(proof)      only if consent was given
        request = CustomerRequest.receive(...)
-       uow.contacts.save(contact); uow.requests.add(request); uow.commit()
-  └─ for action in source.dispatch_policy.actions:          (only once the capture is committed)
-       last = uow.attempts.last_success(contact.id, action.name)
-       last within action.cooldown → ActionAttempt.skipped
-       else ActionDispatcher.run(action, contact)            outside any transaction
-            ActionFailed → ActionAttempt.failed(summary)     the next action still runs
-       with unit_of_work() as uow: uow.attempts.add(attempt); uow.commit()
-  returns CaptureResult(request_id, any_failed)
+       uow.contacts.save(contact); uow.requests.add(request)
+       for each action: uow.pending_actions.add(PendingAction.queue(...))   due now
+       uow.commit()                                  request and its actions, or nothing
+  returns CaptureResult(request_id)
 
-router: any_failed → raise SubmissionFailed, turned by errors.py into
-        503 SubmissionFailedResponse {detail, request_id}; else 201 SubmissionResponse
+router: 201 SubmissionResponse
 ```
+
+## Worker flow
+
+Actions run in a separate process, `dispytchr-worker` (see
+[ADR 0005](adr/0005-asynchronous-action-dispatch.md)): the visitor never waits for an SMTP
+server, and a failed try is retried later instead of being lost.
+
+```
+worker.py ──► adapters/inbound/worker  Worker.run_forever (poll every 2 s when idle)
+                                       or Worker.run_once (--once: drain, then exit)
+                                       SIGTERM / SIGINT: stop after the current action
+  ▼
+RunPendingActions.run_next()
+  ├─ with unit_of_work(): claim_due(now, LEASE); commit   one action, leased for 5 minutes
+  ├─ load its request and contact; find the action in the source's declaration
+  │     no longer declared → ActionAttempt.failed("action no longer declared")
+  ├─ last success within the cooldown → ActionAttempt.skipped
+  └─ ActionDispatcher.run(action, contact)                outside any transaction
+        ActionFailed → pending.record_failure(...)
+             retry left → reschedule (lease freed), observer.action_try_failed
+             last try   → ActionAttempt.failed(summary)
+  finished: with unit_of_work(): attempts.add(attempt); pending_actions.remove; commit
+            observer.action_attempted
+```
+
+Delivery is at least once: a worker that dies between the send and the commit leaves the
+row leased, and the action runs again once the lease ends. Several workers may run at the
+same time: `FOR UPDATE SKIP LOCKED` gives each due action to one of them only. The cooldown
+is checked on every try, so a retry does not send an email that another request already
+delivered. Without a worker, requests are stored but no action runs.
+
+An unexpected error in the worker (database down, a bug) is logged like in the HTTP
+adapter, with its type and frames but never its message (`adapters/inbound/error_log.py`),
+and the worker carries on after its poll interval.
 
 `EmailActionExecutor` renders the action's template (`string.Template`, values
 HTML-escaped in the HTML part) and calls `EmailSender`; it turns `EmailNotSent` into
@@ -214,12 +246,9 @@ action, so the application does not start. Templates are loaded from the directo
 by `DISPYTCHR_TEMPLATES_DIR` with `load_templates()` (the example lives in
 `adapters/outbound/email/templates/`).
 
-Actions run synchronously, during the HTTP request: SMTP latency (bounded by
-`DISPYTCHR_SMTP_TIMEOUT`) is on the visitor's request. A resubmission is a new request
-and retries every action, within the limits of the cooldown.
-
 Once the request is committed, `CaptureRequest` calls `CaptureObserver.request_captured`;
-once each attempt is committed, `CaptureObserver.action_attempted` (see
+once each attempt is committed, the worker calls `CaptureObserver.action_attempted`, and
+`action_try_failed` after each failed try that will be retried (see
 [Observability](#observability)). Nothing is reported when storage fails.
 
 HTTP protections (origin, CORS, rate limit, honeypot, body size) are concerns of the
@@ -239,6 +268,10 @@ Core (no ORM, see [ADR 0003](adr/0003-postgresql-sqlalchemy-core.md)):
 - `action_attempts(request_id, action_name, attempted_at, outcome, error_summary)`:
   primary key `(request_id, action_name)`. No address: `last_success` reaches the
   contact by joining `customer_requests`.
+- `pending_actions(request_id, action_name, position, tries, due_at, locked_until,
+  last_error)`: the outbox of actions still to run, primary key `(request_id,
+  action_name)`, indexed on `due_at`. A row is removed in the transaction that stores its
+  attempt.
 
 Inside the adapter, each module has one job:
 
@@ -259,8 +292,7 @@ An integration test checks that they match the table definitions.
 adapters/inbound/http/
 ├── app.py            # create_app(use_cases, sources=, ids=, settings=) -> FastAPI
 ├── dependencies.py   # HttpContext (stored in app.state), ContextDep, UseCasesDep, SourcesDep, IdsDep, SettingsDep, RateLimiterDep, ProtectedSourceDep
-├── errors.py         # DomainError -> HTTP response (UnknownSource 404, others 422);
-│                     # SubmissionFailed (an action failed) -> 503 SubmissionFailedResponse
+├── errors.py         # DomainError -> HTTP response (UnknownSource 404, others 422)
 ├── protection.py     # body size limit, client IP behind proxies, rate limiter
 ├── settings.py       # HttpSettings (trusted proxies, body limit, API docs on or off)
 ├── telemetry.py      # instrument_app: request spans and HTTP metrics, /health excluded
@@ -308,14 +340,18 @@ POST /sources/{source_id}/requests
    └ CORS ─ UnhandledErrorMiddleware ─ body size ─ router
        └ CaptureRequest.execute
            ├ SQL statements                      spans from the engine's EngineTracer
-           ├ observer.request_captured(...)      CaptureObserver: counter + log record
-           └ per action:
-               ├ skipped → observer.action_attempted(source, attempt)
-               └ run     → InstrumentedActionDispatcher.run   "action <name>" span + duration
-                             └ EmailActionExecutor.run
-                                 └ InstrumentedEmailSender.send  "email send" span
-                                     └ SmtpEmailSender.send
-                           observer.action_attempted(source, attempt)
+           └ observer.request_captured(...)      CaptureObserver: counter + log record
+
+dispytchr-worker
+  RunPendingActions.run_next
+   ├ SQL statements                              spans from the engine's EngineTracer
+   ├ skipped → observer.action_attempted(source, attempt)
+   └ run     → InstrumentedActionDispatcher.run   "action <name>" span + duration
+                 └ EmailActionExecutor.run
+                     └ InstrumentedEmailSender.send  "email send" span
+                         └ SmtpEmailSender.send
+               failed, retry left → observer.action_try_failed(source, pending)  warning log
+               finished           → observer.action_attempted(source, attempt)
 
 export: batch processors → RedactingSpanExporter / RedactingLogExporter → OTLP exporters
 ```
@@ -326,7 +362,7 @@ export: batch processors → RedactingSpanExporter / RedactingLogExporter → OT
 |--------|-----|
 | `setup.py` | `Telemetry`: tracer, meter and logger providers (SDK with OTLP exporters, or the API no-op ones), the HTTP metrics `View`, the engine instrumentation and the logging of the `dispytchr` logger (`key=value` on standard error, plus the backend when exporting) |
 | `redaction.py` | `RedactingSpanExporter`, `RedactingLogExporter`: drop client addresses, headers, user agent, query string and exception messages before export |
-| `capture_observer.py` | `OtelCaptureObserver`: `dispytchr.requests.captured` and `dispytchr.action.attempts` counters, one log record per capture and per attempt |
+| `capture_observer.py` | `OtelCaptureObserver`: `dispytchr.requests.captured` and `dispytchr.action.attempts` counters, one log record per capture, per attempt and per failed try |
 | `instrumented_action_dispatcher.py`, `instrumented_email_sender.py` | decorators of the `ActionDispatcher` and `EmailSender` ports: one span per run or send, marked as an error with the summary of `ActionFailed` / `EmailNotSent` |
 | `names.py` | metric, span and attribute names |
 | `key_value_formatter.py` | the standard error format, which never writes an exception message |
@@ -352,7 +388,7 @@ and the server runs without access log (`--no-access-log`).
 
 | Suite | Target | Doubles |
 |-------|--------|---------|
-| `tests/unit` | domain, use cases | in-memory fakes implementing outbound ports (`tests/unit/fakes.py`) |
+| `tests/unit` | domain, use cases, worker loop | in-memory fakes implementing outbound ports (`tests/unit/fakes.py`) |
 | `tests/integration` | adapters | `fastapi.testclient.TestClient` over `create_app(fakes)`; PostgreSQL and Mailpit in containers (testcontainers, needs Docker) for the storage and SMTP adapters |
 | `tests/architecture` | dependency rule | static analysis of imports with `ast` |
 

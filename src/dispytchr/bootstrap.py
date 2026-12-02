@@ -27,6 +27,7 @@ from dispytchr.application.ports.outbound.source_catalog import SourceCatalog
 from dispytchr.application.services.email_action_executor import EmailActionExecutor
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
+from dispytchr.application.use_cases.run_pending_actions import RunPendingActions
 from dispytchr.settings import Settings
 
 _logger = logging.getLogger(__name__)
@@ -69,19 +70,26 @@ def bootstrap(settings: Settings | None = None) -> Application:
         sources=sources.all(),
     )
     ids = UuidV7Generator()
-    capture_request = CaptureRequest(
-        sources=sources,
-        unit_of_work=SqlUnitOfWorkFactory(engine),
-        clock=SystemClock(),
-        ids=ids,
-        actions=InstrumentedActionDispatcher(
-            actions, telemetry.tracer_provider, telemetry.meter_provider
+    unit_of_work = SqlUnitOfWorkFactory(engine)
+    clock = SystemClock()
+    observer = OtelCaptureObserver(telemetry.meter_provider)
+    use_cases = UseCases(
+        capture_request=CaptureRequest(
+            sources=sources, unit_of_work=unit_of_work, clock=clock, ids=ids, observer=observer
         ),
-        observer=OtelCaptureObserver(telemetry.meter_provider),
+        run_pending_actions=RunPendingActions(
+            sources=sources,
+            unit_of_work=unit_of_work,
+            clock=clock,
+            actions=InstrumentedActionDispatcher(
+                actions, telemetry.tracer_provider, telemetry.meter_provider
+            ),
+            observer=observer,
+        ),
     )
     _log_start(settings, sources)
     return Application(
-        use_cases=UseCases(capture_request=capture_request),
+        use_cases=use_cases,
         sources=sources,
         ids=ids,
         http=HttpSettings(trusted_proxies=settings.trusted_proxies, api_docs=settings.api_docs),

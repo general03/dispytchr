@@ -8,13 +8,11 @@ from dispytchr.application.ports.inbound.capture_request import (
 )
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from dispytchr.domain.errors import InvalidEmail, UnknownSource
-from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.contact import ConsentPurpose, Contact
-from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 from dispytchr.domain.model.source import Source
 from tests.unit.fakes import (
-    FakeActionDispatcher,
     FakeCaptureObserver,
     FakeSourceCatalog,
     FakeStore,
@@ -37,11 +35,6 @@ def clock() -> FixedClock:
 
 
 @pytest.fixture
-def dispatcher() -> FakeActionDispatcher:
-    return FakeActionDispatcher()
-
-
-@pytest.fixture
 def observer() -> FakeCaptureObserver:
     return FakeCaptureObserver()
 
@@ -49,7 +42,6 @@ def observer() -> FakeCaptureObserver:
 def capture_for(
     store: FakeStore,
     clock: FixedClock,
-    dispatcher: FakeActionDispatcher,
     source: Source,
     observer: FakeCaptureObserver | None = None,
 ) -> CaptureRequestPort:
@@ -58,7 +50,6 @@ def capture_for(
         unit_of_work=store.unit_of_work,
         clock=clock,
         ids=SequentialIds(),
-        actions=dispatcher,
         observer=observer or FakeCaptureObserver(),
     )
 
@@ -67,10 +58,9 @@ def capture_for(
 def capture(
     store: FakeStore,
     clock: FixedClock,
-    dispatcher: FakeActionDispatcher,
     observer: FakeCaptureObserver,
 ) -> CaptureRequestPort:
-    return capture_for(store, clock, dispatcher, example_source(), observer)
+    return capture_for(store, clock, example_source(), observer)
 
 
 def submit(capture: CaptureRequestPort, email: str, consent: bool = False) -> None:
@@ -217,169 +207,65 @@ def test_contact_created_concurrently_is_reused(
     assert contact.active_consent(ConsentPurpose.NEWSLETTER) is not None
 
 
-# Action dispatch
+# Queued actions
 
 
 @pytest.fixture
 def welcome_capture(
-    store: FakeStore,
-    clock: FixedClock,
-    dispatcher: FakeActionDispatcher,
-    observer: FakeCaptureObserver,
+    store: FakeStore, clock: FixedClock, observer: FakeCaptureObserver
 ) -> CaptureRequestPort:
-    return capture_for(
-        store, clock, dispatcher, example_source(actions=(welcome_action(),)), observer
-    )
+    return capture_for(store, clock, example_source(actions=(welcome_action(),)), observer)
 
 
-def attempts_of(store: FakeStore, request: int) -> list[tuple[str, AttemptOutcome]]:
-    request_id = store.requests[request].id
-    return [(a.action_name, a.outcome) for a in store.attempts if a.request_id == request_id]
-
-
-def test_source_without_action_runs_nothing(
-    capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
+def test_source_without_action_queues_nothing(
+    capture: CaptureRequestPort, store: FakeStore
 ) -> None:
-    result = capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+    submit(capture, "alice@example.com")
 
-    assert dispatcher.runs == []
-    assert store.attempts == []
-    assert result.any_failed is False
+    assert store.queued() == []
 
 
-def test_successful_action_is_recorded(
-    welcome_capture: CaptureRequestPort,
-    store: FakeStore,
-    dispatcher: FakeActionDispatcher,
-    clock: FixedClock,
-) -> None:
-    result = welcome_capture.execute(
-        IncomingCustomerRequest("example-signup", "Alice@example.com", newsletter_consent=False)
-    )
-
-    assert dispatcher.runs == [("send-welcome", Email("alice@example.com"))]
-    assert store.attempts == [
-        ActionAttempt.succeeded(result.request_id, "send-welcome", clock.now())
-    ]
-    assert result.any_failed is False
-
-
-def test_failed_action_is_recorded_and_the_capture_kept(
-    welcome_capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
-) -> None:
-    dispatcher.failing = {"send-welcome"}
-
-    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
-
-    assert result.any_failed is True
-    [attempt] = store.attempts
-    assert attempt.outcome is AttemptOutcome.FAILED
-    assert attempt.error_summary == "smtp connection refused"
-    assert store.contact_by_email("alice@example.com") is not None
-    assert [r.id for r in store.requests] == [result.request_id]
-
-
-def test_actions_run_in_order_and_a_failure_does_not_stop_the_next_one(
+def test_actions_are_queued_in_declared_order_and_due_now(
     store: FakeStore, clock: FixedClock
 ) -> None:
-    dispatcher = FakeActionDispatcher(failing={"first"})
     actions = (welcome_action("first"), welcome_action("second"))
-    capture = capture_for(store, clock, dispatcher, example_source(actions=actions))
+    capture = capture_for(store, clock, example_source(actions=actions))
 
     result = capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
 
-    assert [name for name, _ in dispatcher.runs] == ["first", "second"]
-    assert attempts_of(store, 0) == [
-        ("first", AttemptOutcome.FAILED),
-        ("second", AttemptOutcome.SUCCEEDED),
+    assert store.queued() == [
+        PendingAction.queue(result.request_id, "first", 0, clock.now()),
+        PendingAction.queue(result.request_id, "second", 1, clock.now()),
     ]
-    assert result.any_failed is True
 
 
-def test_storage_failure_means_no_action(
-    welcome_capture: CaptureRequestPort, store: FakeStore, dispatcher: FakeActionDispatcher
+def test_actions_are_queued_but_not_run_nor_attempted(
+    welcome_capture: CaptureRequestPort, store: FakeStore
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+
+    assert len(store.queued()) == 1
+    assert store.attempts == []
+
+
+def test_each_request_queues_its_own_actions(
+    welcome_capture: CaptureRequestPort, store: FakeStore
+) -> None:
+    submit(welcome_capture, "alice@example.com")
+    submit(welcome_capture, "alice@example.com")
+
+    assert [p.request_id for p in store.queued()] == [r.id for r in store.requests]
+
+
+def test_storage_failure_queues_nothing(
+    welcome_capture: CaptureRequestPort, store: FakeStore
 ) -> None:
     store.fail_on_add_request = True
 
     with pytest.raises(StorageFailure):
-        welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
+        submit(welcome_capture, "alice@example.com")
 
-    assert dispatcher.runs == []
-    assert store.attempts == []
-
-
-def test_action_within_its_cooldown_is_skipped(
-    welcome_capture: CaptureRequestPort,
-    store: FakeStore,
-    dispatcher: FakeActionDispatcher,
-    clock: FixedClock,
-) -> None:
-    submit(welcome_capture, "alice@example.com")
-    clock.advance(timedelta(minutes=10))
-
-    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "ALICE@example.com"))
-
-    assert len(dispatcher.runs) == 1
-    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SKIPPED)]
-    assert result.any_failed is False
-
-
-def test_cooldown_is_per_contact(
-    welcome_capture: CaptureRequestPort, dispatcher: FakeActionDispatcher
-) -> None:
-    submit(welcome_capture, "alice@example.com")
-    submit(welcome_capture, "bob@example.com")
-
-    assert [email.value for _, email in dispatcher.runs] == [
-        "alice@example.com",
-        "bob@example.com",
-    ]
-
-
-def test_skipped_attempt_does_not_extend_the_cooldown(
-    welcome_capture: CaptureRequestPort, dispatcher: FakeActionDispatcher, clock: FixedClock
-) -> None:
-    submit(welcome_capture, "alice@example.com")
-    clock.advance(timedelta(minutes=50))
-    submit(welcome_capture, "alice@example.com")
-    clock.advance(timedelta(minutes=20))
-
-    submit(welcome_capture, "alice@example.com")
-
-    assert len(dispatcher.runs) == 2
-
-
-def test_action_is_sent_again_after_the_cooldown(
-    welcome_capture: CaptureRequestPort,
-    store: FakeStore,
-    dispatcher: FakeActionDispatcher,
-    clock: FixedClock,
-) -> None:
-    submit(welcome_capture, "alice@example.com")
-    clock.advance(timedelta(hours=2))
-
-    submit(welcome_capture, "alice@example.com")
-
-    assert len(dispatcher.runs) == 2
-    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SUCCEEDED)]
-
-
-def test_action_is_sent_again_after_a_failed_attempt(
-    welcome_capture: CaptureRequestPort,
-    store: FakeStore,
-    dispatcher: FakeActionDispatcher,
-    clock: FixedClock,
-) -> None:
-    dispatcher.failing = {"send-welcome"}
-    submit(welcome_capture, "alice@example.com")
-    dispatcher.failing = set()
-    clock.advance(timedelta(minutes=1))
-
-    result = welcome_capture.execute(IncomingCustomerRequest("example-signup", "alice@example.com"))
-
-    assert len(dispatcher.runs) == 2
-    assert attempts_of(store, 1) == [("send-welcome", AttemptOutcome.SUCCEEDED)]
-    assert result.any_failed is False
+    assert store.queued() == []
 
 
 # Observation
@@ -405,25 +291,6 @@ def test_contact_created_concurrently_is_reported_once(
     assert observer.captured == [r.id for r in store.requests]
 
 
-def test_each_attempt_outcome_is_reported_with_its_source(
-    welcome_capture: CaptureRequestPort,
-    store: FakeStore,
-    dispatcher: FakeActionDispatcher,
-    observer: FakeCaptureObserver,
-) -> None:
-    submit(welcome_capture, "alice@example.com")
-    submit(welcome_capture, "alice@example.com")
-    dispatcher.failing = {"send-welcome"}
-    submit(welcome_capture, "bob@example.com")
-
-    assert observer.attempts == [(SourceId("example-signup"), a) for a in store.attempts]
-    assert [a.outcome for _, a in observer.attempts] == [
-        AttemptOutcome.SUCCEEDED,
-        AttemptOutcome.SKIPPED,
-        AttemptOutcome.FAILED,
-    ]
-
-
 def test_nothing_is_reported_when_storage_fails(
     welcome_capture: CaptureRequestPort, store: FakeStore, observer: FakeCaptureObserver
 ) -> None:
@@ -433,7 +300,6 @@ def test_nothing_is_reported_when_storage_fails(
         submit(welcome_capture, "alice@example.com")
 
     assert observer.captured == []
-    assert observer.attempts == []
 
 
 def test_nothing_is_reported_for_an_invalid_email(

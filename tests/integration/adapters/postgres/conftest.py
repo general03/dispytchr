@@ -28,7 +28,9 @@ def session_engine(database_url: str) -> Iterator[Engine]:
 @pytest.fixture
 def engine(session_engine: Engine) -> Engine:
     with session_engine.begin() as connection:
-        connection.execute(text("TRUNCATE action_attempts, consents, customer_requests, contacts"))
+        connection.execute(
+            text("TRUNCATE pending_actions, action_attempts, consents, customer_requests, contacts")
+        )
     return session_engine
 
 

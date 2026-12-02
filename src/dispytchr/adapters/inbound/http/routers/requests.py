@@ -4,11 +4,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from dispytchr.adapters.inbound.http.dependencies import IdsDep, ProtectedSourceDep, UseCasesDep
-from dispytchr.adapters.inbound.http.errors import SubmissionFailed
 from dispytchr.adapters.inbound.http.schemas.error_response import ErrorResponse
-from dispytchr.adapters.inbound.http.schemas.submission_failed_response import (
-    SubmissionFailedResponse,
-)
 from dispytchr.adapters.inbound.http.schemas.submission_request import SubmissionRequest
 from dispytchr.adapters.inbound.http.schemas.submission_response import SubmissionResponse
 from dispytchr.adapters.inbound.http.settings import MAX_SUBMISSION_BYTES
@@ -36,10 +32,6 @@ def _error(description: str) -> dict[str, Any]:
         ),
         HTTPStatus.UNPROCESSABLE_ENTITY: _error("Invalid body or email address"),
         HTTPStatus.TOO_MANY_REQUESTS: _error("Rate limit exceeded, see Retry-After"),
-        HTTPStatus.SERVICE_UNAVAILABLE: {
-            "model": SubmissionFailedResponse,
-            "description": "Request stored, but an action failed (e.g. the email was not sent)",
-        },
     },
 )
 def submit_request(
@@ -58,6 +50,4 @@ def submit_request(
             newsletter_consent=body.newsletter_consent,
         )
     )
-    if result.any_failed:
-        raise SubmissionFailed(result.request_id.value)
     return SubmissionResponse(request_id=result.request_id.value)

@@ -53,13 +53,25 @@ uv sync
 docker compose up -d --wait   # PostgreSQL 17 on :5432 and Mailpit (SMTP on :1025,
                               # web UI on http://localhost:8025), requires Docker
 make migrate      # alembic upgrade head
-make dev          # development server, auto-reload on :8000, emails sent to Mailpit
+make dev          # development server, auto-reload on :8000
+make worker       # runs the queued actions: emails sent to Mailpit
 make run          # production mode (uvicorn, no access log)
 ```
 
+The API stores each request and queues its actions; the worker (`dispytchr-worker`) runs
+them in a separate process and retries the failed ones. **Without a worker, no email
+leaves.** In production, run it next to the API with the same settings, either:
+
+- as a long-running process: `dispytchr-worker` (polls every 2 seconds, stops after the
+  current action on `SIGTERM` or `SIGINT`; several workers may run at once), or
+- from a scheduler, every minute: `dispytchr-worker --once` (runs the due actions, then
+  exits).
+
+See [ADR 0005](docs/adr/0005-asynchronous-action-dispatch.md).
+
 Or run everything in Docker: `make local` builds the image from the `Dockerfile`, starts
 PostgreSQL and Mailpit, applies the migrations, then serves dispytchr on
-<http://127.0.0.1:8000> with the example source. `make down` stops it all; the database
+<http://127.0.0.1:8000> with the example source and starts the worker. `make down` stops it all; the database
 stays in a volume until `docker compose down -v`.
 
 Then open:
@@ -192,7 +204,7 @@ What dispytchr reports:
 | `POST /sources/{source_id}/requests` | span | route, method, status code; child spans for each SQL statement, action and email send (`/health` is not traced) |
 | `action <name>` | span | `dispytchr.action.name`, `dispytchr.action.template`; error status with the summary when the action fails |
 | `email send` | span | none; error status with the summary (e.g. `smtp timeout`) |
-| `http.server.request.duration` | histogram (s) | `http.route`, `http.request.method`, `http.response.status_code` (counts the `429` and `503` answers too) |
+| `http.server.request.duration` | histogram (s) | `http.route`, `http.request.method`, `http.response.status_code` (counts the `429` answers too) |
 | `dispytchr.requests.captured` | counter | `dispytchr.source.id` |
 | `dispytchr.action.attempts` | counter | `dispytchr.source.id`, `dispytchr.action.name`, `dispytchr.action.outcome` (`succeeded`, `failed`, `skipped`) |
 | `dispytchr.action.duration` | histogram (s) | `dispytchr.action.name`, `dispytchr.action.outcome` |
@@ -225,22 +237,23 @@ Content-Type: application/json
 
 | Status | Body | When |
 |--------|------|------|
-| `201` | `{"request_id": "<uuid>"}` | captured and no action failed (also returned when the honeypot is filled, without storing anything) |
+| `201` | `{"request_id": "<uuid>"}` | captured, its actions queued (also returned when the honeypot is filled, without storing anything) |
 | `403` | `{"detail": ...}` | `Origin` missing or not allowed for the source |
 | `404` | `{"detail": ...}` | unknown source |
 | `413` | `{"detail": ...}` | body larger than 4 KiB |
 | `422` | `{"detail": ...}` | invalid body or email address |
 | `429` | `{"detail": ...}` + `Retry-After` | more than the source's limit (default 5 per IP per 10 minutes) |
-| `503` | `{"detail": ..., "request_id": "<uuid>"}` | captured, but an action failed (e.g. the email was not sent); submitting again retries |
 
 Each submission stores the contact (one per normalized email), the request (source,
 timestamp, payload) and, when given, the newsletter consent with its proof (purpose,
 timestamp, source, request, wording version). Client IP addresses are only used in
 memory for rate limiting and never stored.
 
-Once the capture is stored, the source's actions run in the declared order, during the
-request. Each attempt is recorded as `succeeded`, `failed` (with a short error summary
-such as `smtp timeout`) or `skipped`, without the address or the message body. An email
+The source's actions are queued with the capture, in the same transaction, and the
+worker runs them a few seconds later, in the declared order. A failed try is retried up
+to 5 times (after 1, 2, 4 and 8 minutes). Each action ends recorded as `succeeded`,
+`failed` (after its last try, with a short error summary such as `smtp timeout`) or
+`skipped`, without the address or the message body. An email
 action is skipped when the contact already received it successfully within its cooldown
 (e.g. 1 hour); the answer is still `201`, so it does not reveal whether
 an address is known.
@@ -261,13 +274,15 @@ src/dispytchr/
 │   └── use_cases/
 ├── adapters/            # technology-specific implementations
 │   ├── inbound/
-│   │   └── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
+│   │   ├── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
+│   │   └── worker/      # worker loop: polling, --once, stop signals
 │   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), in_memory/,
 │                        # telemetry/ (OpenTelemetry), system clock & ids
 ├── bootstrap.py         # composition root: wires adapters to ports
 ├── settings.py          # settings from DISPYTCHR_* environment variables (read by bootstrap)
 ├── sources.py           # example request sources (used by `make dev`)
-└── asgi.py              # ASGI entrypoint: create_app(bootstrap())
+├── asgi.py              # ASGI entrypoint: create_app(bootstrap())
+└── worker.py            # dispytchr-worker entrypoint: run_worker(bootstrap())
 ```
 
 ### Use case or application service?
@@ -305,7 +320,8 @@ Details and rationale: [`docs/architecture.md`](docs/architecture.md) and
 [ADR 0001](docs/adr/0001-hexagonal-architecture.md),
 [ADR 0002](docs/adr/0002-fastapi-inbound-adapter.md),
 [ADR 0003](docs/adr/0003-postgresql-sqlalchemy-core.md),
-[ADR 0004](docs/adr/0004-opentelemetry-observability.md).
+[ADR 0004](docs/adr/0004-opentelemetry-observability.md),
+[ADR 0005](docs/adr/0005-asynchronous-action-dispatch.md).
 
 ## Development
 
@@ -319,6 +335,22 @@ uv run pytest --ignore=tests/integration/adapters/postgres \
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```
+
+To send a request like a form would, to the local app (`make local` or `make dev`) by
+default:
+
+```bash
+make request EMAIL=alice@example.com                # without newsletter consent
+make request EMAIL=alice@example.com CONSENT=true   # with newsletter consent
+make request EMAIL=alice@example.com PROD=true      # to production, at PROD_URL
+```
+
+It runs `scripts/send-request.sh` and prints the answer and its HTTP status. It uses the
+example source by default; for your own, set `SOURCE` and an `ORIGIN` allowed for it, on
+the command line or in `.env`, with `PROD_URL` (your production API, no trailing slash).
+In production the request is real: it is stored and its actions are queued. Locally,
+the email reaches Mailpit only if a worker runs (`make local` starts one, or `make
+worker`).
 
 An email action is not run again for a contact within its cooldown (the protection
 against repeated submissions). To test again right away with the same address, clear its

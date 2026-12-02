@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from dispytchr.adapters.inbound.http import create_app, instrument_app
 from dispytchr.adapters.outbound.email.templates import EXAMPLE_TEMPLATES_DIR
 from dispytchr.adapters.outbound.telemetry.setup import Telemetry
-from dispytchr.bootstrap import bootstrap
+from dispytchr.bootstrap import Application, bootstrap
 from dispytchr.settings import Settings, SmtpSettings
 from tests.unit.fakes import EXAMPLE_ORIGIN
 from tests.unit.in_memory_telemetry import InMemoryTelemetry
@@ -58,8 +58,8 @@ def memory(monkeypatch: pytest.MonkeyPatch) -> InMemoryTelemetry:
 
 
 @pytest.fixture
-def client(engine: Engine, database_url: str, memory: InMemoryTelemetry) -> Iterator[TestClient]:
-    application = bootstrap(
+def application(engine: Engine, database_url: str, memory: InMemoryTelemetry) -> Application:
+    return bootstrap(
         Settings(
             database_url=database_url,
             smtp=CLOSED_SMTP,
@@ -69,6 +69,10 @@ def client(engine: Engine, database_url: str, memory: InMemoryTelemetry) -> Iter
             telemetry_export=True,
         )
     )
+
+
+@pytest.fixture
+def client(application: Application) -> Iterator[TestClient]:
     app = create_app(
         application.use_cases,
         sources=application.sources,
@@ -103,10 +107,14 @@ def submit(client: TestClient, email: str = EMAIL) -> int:
     return response.status_code
 
 
-def test_submission_reports_no_ip_and_no_email(
-    client: TestClient, memory: InMemoryTelemetry, capsys: pytest.CaptureFixture[str]
+def test_submission_and_its_action_report_no_ip_and_no_email(
+    client: TestClient,
+    application: Application,
+    memory: InMemoryTelemetry,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert submit(client) == 503
+    assert submit(client) == 201
+    assert application.use_cases.run_pending_actions.run_next() is True
 
     names = {span.name for span in memory.spans()}
     assert {"POST /sources/{source_id}/requests", "action send-welcome", "email send"} <= names

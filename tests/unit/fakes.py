@@ -18,6 +18,7 @@ from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, RequestId, SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 from dispytchr.domain.model.source import DeclaredSources, RateLimit, Source, SourceKind
 from dispytchr.domain.model.timestamp import Timestamp
 
@@ -71,6 +72,7 @@ class FakeStore:
     contacts: dict[ContactId, Contact] = field(default_factory=dict)
     requests: list[CustomerRequest] = field(default_factory=list)
     attempts: list[ActionAttempt] = field(default_factory=list)
+    pending_actions: list[QueuedAction] = field(default_factory=list)
     fail_on_add_request: bool = False
     stale_email_reads: int = 0
     """How many next `get_by_email` calls return None even if the contact exists.
@@ -84,11 +86,25 @@ class FakeStore:
     def contact_by_email(self, email: str) -> Contact | None:
         return next((c for c in self.contacts.values() if c.email.value == email), None)
 
+    def queued(self) -> list[PendingAction]:
+        return [q.pending for q in self.pending_actions]
+
+
+@dataclass
+class QueuedAction:
+    """A row of the fake `pending_actions` table."""
+
+    pending: PendingAction
+    locked_until: Timestamp | None = None
+
 
 class FakeContactRepository:
     def __init__(self, contacts: dict[ContactId, Contact], store: FakeStore) -> None:
         self._contacts = contacts
         self._store = store
+
+    def get(self, contact_id: ContactId) -> Contact:
+        return copy.deepcopy(self._contacts[contact_id])
 
     def get_by_email(self, email: Email) -> Contact | None:
         if self._store.stale_email_reads:
@@ -112,6 +128,12 @@ class FakeCustomerRequestRepository:
         if self._store.fail_on_add_request:
             raise StorageFailure("cannot store the request")
         self._requests.append(request)
+
+    def get(self, request_id: RequestId) -> CustomerRequest:
+        for request in self._requests:
+            if request.id == request_id:
+                return request
+        raise LookupError(f"no request {request_id}")
 
     def list_for_contact(self, contact_id: ContactId) -> Sequence[CustomerRequest]:
         mine = (r for r in self._requests if r.contact_id == contact_id)
@@ -146,6 +168,50 @@ class FakeActionAttemptRepository:
         return max(successes, key=lambda a: a.attempted_at, default=None)
 
 
+class FakePendingActionRepository:
+    """Same rules as the `pending_actions` table: one row per request and action, a known
+    request, and a lease that hides a claimed row from other claims until it ends."""
+
+    def __init__(self, rows: list[QueuedAction], requests: list[CustomerRequest]) -> None:
+        self._rows = rows
+        self._requests = requests
+
+    def add(self, pending: PendingAction) -> None:
+        if self._find(pending) is not None:
+            raise StorageFailure("duplicate pending action")
+        if all(r.id != pending.request_id for r in self._requests):
+            raise StorageFailure("pending action of an unknown request")
+        self._rows.append(QueuedAction(pending))
+
+    def claim_due(self, now: Timestamp, lease: timedelta) -> PendingAction | None:
+        free = [
+            row
+            for row in self._rows
+            if row.pending.due_at <= now and (row.locked_until is None or row.locked_until < now)
+        ]
+        if not free:
+            return None
+        row = min(free, key=lambda r: (r.pending.due_at, r.pending.position))
+        row.locked_until = Timestamp(now.value + lease)
+        return row.pending
+
+    def reschedule(self, pending: PendingAction) -> None:
+        row = self._find(pending)
+        assert row is not None, "rescheduling an action that is not queued"
+        row.pending, row.locked_until = pending, None
+
+    def remove(self, pending: PendingAction) -> None:
+        row = self._find(pending)
+        assert row is not None, "removing an action that is not queued"
+        self._rows.remove(row)
+
+    def _find(self, pending: PendingAction) -> QueuedAction | None:
+        key = (pending.request_id, pending.action_name)
+        return next(
+            (r for r in self._rows if (r.pending.request_id, r.pending.action_name) == key), None
+        )
+
+
 class FakeUnitOfWork:
     """Works on a copy of the store; `commit()` publishes the copy."""
 
@@ -154,9 +220,11 @@ class FakeUnitOfWork:
         self._contacts = copy.deepcopy(store.contacts)
         self._requests = list(store.requests)
         self._attempts = list(store.attempts)
+        self._pending_actions = copy.deepcopy(store.pending_actions)
         self.contacts = FakeContactRepository(self._contacts, store)
         self.requests = FakeCustomerRequestRepository(self._requests, store)
         self.attempts = FakeActionAttemptRepository(self._attempts, self._requests)
+        self.pending_actions = FakePendingActionRepository(self._pending_actions, self._requests)
 
     def __enter__(self) -> Self:
         return self
@@ -173,6 +241,7 @@ class FakeUnitOfWork:
         self._store.contacts = copy.deepcopy(self._contacts)
         self._store.requests = list(self._requests)
         self._store.attempts = list(self._attempts)
+        self._store.pending_actions = copy.deepcopy(self._pending_actions)
         self._store.commits += 1
 
 
@@ -227,9 +296,13 @@ class FakeCaptureObserver:
     def __init__(self) -> None:
         self.captured: list[RequestId] = []
         self.attempts: list[tuple[SourceId, ActionAttempt]] = []
+        self.failed_tries: list[tuple[SourceId, PendingAction]] = []
 
     def request_captured(self, request: CustomerRequest) -> None:
         self.captured.append(request.id)
 
     def action_attempted(self, source_id: SourceId, attempt: ActionAttempt) -> None:
         self.attempts.append((source_id, attempt))
+
+    def action_try_failed(self, source_id: SourceId, pending: PendingAction) -> None:
+        self.failed_tries.append((source_id, pending))

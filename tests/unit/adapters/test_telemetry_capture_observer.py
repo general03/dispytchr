@@ -8,6 +8,7 @@ from dispytchr.adapters.outbound.telemetry.setup import Telemetry
 from dispytchr.domain.model.action_attempt import ActionAttempt
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.identifiers import ContactId, RequestId, SourceId
+from dispytchr.domain.model.pending_action import PendingAction
 from tests.unit.fakes import FixedClock
 from tests.unit.in_memory_telemetry import InMemoryTelemetry
 
@@ -139,3 +140,27 @@ def test_observer_works_without_export(caplog: pytest.LogCaptureFixture) -> None
         observer.request_captured(request())
 
     assert [r.getMessage() for r in caplog.records] == ["request captured"]
+
+
+def test_failed_try_is_logged_as_warning_and_not_counted(
+    observer: OtelCaptureObserver, caplog: pytest.LogCaptureFixture, memory: InMemoryTelemetry
+) -> None:
+    pending = PendingAction.queue(REQUEST_ID, "send-welcome", 0, NOW).record_failure(
+        "smtp timeout", NOW
+    )
+    assert pending is not None
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        observer.action_try_failed(SOURCE, pending)
+
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == "action try failed"
+    assert fields(record, "request_id", "source_id", "action_name", "try", "error_summary") == {
+        "request_id": str(REQUEST_ID),
+        "source_id": "example-signup",
+        "action_name": "send-welcome",
+        "try": 1,
+        "error_summary": "smtp timeout",
+    }
+    assert memory.metric_points("dispytchr.action.attempts") == []

@@ -1,13 +1,11 @@
 import contextlib
-import logging
-import traceback
 from http import HTTPStatus
 
 from opentelemetry.trace import Status, StatusCode, get_current_span
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-_logger = logging.getLogger(__name__)
+from dispytchr.adapters.inbound.error_log import log_unhandled_error
 
 END_OF_BODY: Message = {"type": "http.response.body", "body": b"", "more_body": False}
 
@@ -15,9 +13,7 @@ END_OF_BODY: Message = {"type": "http.response.body", "body": b"", "more_body": 
 class UnhandledErrorMiddleware:
     """Answer `500 Internal Server Error` to an unexpected error, and log it without its message.
 
-    The message can quote stored data, such as a database error that repeats an email, so
-    only the exception type and its frames are logged. The error is not raised again: the
-    server would log it with its message.
+    The error is not raised again: the server would log it with its message.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -41,7 +37,7 @@ class UnhandledErrorMiddleware:
         try:
             await self.app(scope, receive, tracking_send)
         except Exception as error:
-            self._log(error)
+            log_unhandled_error(error)
             if not started:
                 response = PlainTextResponse(
                     HTTPStatus.INTERNAL_SERVER_ERROR.phrase,
@@ -56,13 +52,3 @@ class UnhandledErrorMiddleware:
                 # A broken connection (the client left) cannot be answered anyway.
                 with contextlib.suppress(OSError):
                     await send(END_OF_BODY)
-
-    @staticmethod
-    def _log(error: Exception) -> None:
-        _logger.error(
-            "unhandled error",
-            extra={
-                "exception.type": type(error).__name__,
-                "exception.stacktrace": "".join(traceback.format_tb(error.__traceback__)),
-            },
-        )

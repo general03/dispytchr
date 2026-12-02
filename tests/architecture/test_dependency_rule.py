@@ -19,6 +19,7 @@ ALLOWED_INTERNAL: dict[str, tuple[str, ...]] = {
 COMPOSITION_ROOT = (
     f"{PACKAGE}.bootstrap",
     f"{PACKAGE}.asgi",
+    f"{PACKAGE}.worker",
     f"{PACKAGE}.settings",
     f"{PACKAGE}.sources",
 )
@@ -92,7 +93,7 @@ def python_files(*layers: str) -> list[Path]:
 
 
 COMPOSITION_ROOT_FILES = sorted(
-    PACKAGE_ROOT / f"{name}.py" for name in ("bootstrap", "asgi", "settings", "sources")
+    PACKAGE_ROOT / f"{name}.py" for name in ("bootstrap", "asgi", "worker", "settings", "sources")
 )
 CHECKED_FILES = python_files("domain", "application", "adapters") + COMPOSITION_ROOT_FILES
 
@@ -105,6 +106,7 @@ def test_scanner_sees_every_layer() -> None:
         "adapters",
         "bootstrap",
         "asgi",
+        "worker",
         "settings",
         "sources",
     }
@@ -152,6 +154,21 @@ def test_layer_respects_dependency_rule(path: Path) -> None:
             "adapters/inbound/http/routers/x.py",
             "from dispytchr.asgi import app\n",
             "dispytchr.adapters.inbound.http.routers.x imports dispytchr.asgi",
+        ),
+        (
+            "adapters/inbound/worker/x.py",
+            "from dispytchr.worker import main\n",
+            "dispytchr.adapters.inbound.worker.x imports dispytchr.worker",
+        ),
+        (
+            "adapters/inbound/worker/x.py",
+            "from dispytchr.adapters.outbound.postgres import SqlUnitOfWorkFactory\n",
+            "dispytchr.adapters.inbound.worker.x imports dispytchr.adapters.outbound.postgres",
+        ),
+        (
+            "worker.py",
+            "from dispytchr.settings import Settings\n",
+            "dispytchr.worker imports dispytchr.settings",
         ),
         (
             "adapters/outbound/x.py",

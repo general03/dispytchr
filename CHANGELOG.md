@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   development (`docker compose up -d --wait`).
 - `Dockerfile` (non-root, dependencies from `uv.lock`) and `make local`, which runs
   PostgreSQL, Mailpit and dispytchr in Compose after the migrations; `make logs` follows
-  the app's logs, `make clear-cooldown [EMAIL=...]` (`scripts/clear-cooldown.sh`)
+  the app's logs, `make request EMAIL=... [CONSENT=true] [PROD=true]` (`scripts/send-request.sh`)
+  sends a request to the local app, or to `PROD_URL`, `make clear-cooldown [EMAIL=...]` (`scripts/clear-cooldown.sh`)
   clears the cooldown in the local database for testing, and `make down` stops them.
   Your own sources go in a git-ignored `compose.override.yml`.
 - Configuration from `DISPYTCHR_DATABASE_URL`, `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` and
@@ -69,9 +70,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its exception type and stack frames, never its message.
 - `make dev` and `make run` start `uvicorn` with `--no-access-log`, as the access log
   wrote the client IP. If you run the server with your own command, add `--no-access-log`.
-- **Breaking (HTTP contract)**: `POST /sources/{source_id}/requests` answers `503
-  {"detail", "request_id"}` when one of the source's actions fails. The request is stored
-  anyway; submitting again retries the actions.
+- **Breaking**: `POST /sources/{source_id}/requests` answers `201` as soon as the request
+  is stored, and never `503` any more. The actions are queued in the same transaction
+  (new `pending_actions` table, migration `0003`) and run by a separate worker process,
+  `dispytchr-worker` (`--once` to run the due actions and exit, for a scheduler). A failed
+  try is retried up to 5 times (after 1, 2, 4 and 8 minutes). Without a running worker, no
+  email is sent. `make worker` runs it locally; `make local` starts it in Docker.
+- Observability: action and email spans come from the worker; each failed try that will
+  be retried writes an `action try failed` warning.
+- ADR 0005 (asynchronous action dispatch).
 - The application does not start if an action references an unknown email template or
   misses a parameter of its template.
 - Request validation errors are answered as `422 {"detail": "<message>"}`, like domain

@@ -44,3 +44,6 @@ class DispatchPolicy:
         names = duplicates(a.name for a in self.actions)
         if names:
             raise InvalidAction(f"duplicate action names: {', '.join(names)}")
+
+    def action_named(self, name: str) -> Action | None:
+        return next((action for action in self.actions if action.name == name), None)

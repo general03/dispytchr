@@ -18,7 +18,7 @@ DISPYTCHR_DATABASE_URL ?= postgresql+psycopg://dispytchr:dispytchr@localhost:$(D
 export DISPYTCHR_DATABASE_URL
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock dev run local logs clear-cooldown down migrate test lint format typecheck check clean
+.PHONY: help install lock dev worker run local logs request clear-cooldown down migrate test lint format typecheck check clean
 
 help:
 	@grep -E '^[a-z-]+:' $(firstword $(MAKEFILE_LIST)) | cut -d: -f1 | sort -u
@@ -30,20 +30,23 @@ install:
 lock:
 	uv lock
 
-# `make dev` serves the example sources and sends emails to the local Mailpit (start it with
-# `docker compose up -d --wait`, PostgreSQL included),
+# `make dev` serves the example sources and `make worker` sends their emails to the local
+# Mailpit (start it with `docker compose up -d --wait`, PostgreSQL included),
 # unless DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR and DISPYTCHR_SMTP_* are set.
-# It also serves the API docs (/openapi.json, /docs, /redoc), off by default elsewhere.
-dev: export DISPYTCHR_SMTP_HOST ?= localhost
-dev: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
-dev: export DISPYTCHR_SMTP_SECURITY ?= none
-dev: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
-dev: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
-dev: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
+dev worker: export DISPYTCHR_SMTP_HOST ?= localhost
+dev worker: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
+dev worker: export DISPYTCHR_SMTP_SECURITY ?= none
+dev worker: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
+dev worker: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
+dev worker: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
 dev: export DISPYTCHR_API_DOCS ?= true
 # `--no-access-log`: the access log writes the client IP, which must never be logged.
 dev:
 	uv run uvicorn $(APP) --reload --reload-dir src --no-access-log --host $(HOST) --port $(PORT)
+
+# Runs the queued actions; `make worker ONCE=true` runs the due ones, then exits.
+worker:
+	uv run dispytchr-worker $(if $(filter true,$(ONCE)),--once)
 
 run:
 	uv run uvicorn $(APP) --no-access-log --host $(HOST) --port $(PORT)
@@ -51,10 +54,13 @@ run:
 local:
 	docker compose --profile app up --build --wait
 	@echo "dispytchr: http://localhost:$(PORT), Mailpit: http://localhost:$(MAIL_UI_PORT)"
-	docker compose logs -f app
+	docker compose logs -f app worker
 
 logs:
-	docker compose logs -f app
+	docker compose logs -f app worker
+
+request:
+	scripts/send-request.sh $(if $(filter true,$(PROD)),--prod) $(if $(filter true,$(CONSENT)),--consent) $(if $(EMAIL),"$(EMAIL)")
 
 clear-cooldown:
 	scripts/clear-cooldown.sh $(if $(EMAIL),"$(EMAIL)")

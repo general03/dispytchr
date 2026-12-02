@@ -38,7 +38,7 @@ services:
     profiles: [app]
     image: dispytchr:local
     pull_policy: never
-    environment:
+    environment: &app-environment
       DISPYTCHR_DATABASE_URL: postgresql+psycopg://dispytchr:dispytchr@db:5432/dispytchr
       DISPYTCHR_SMTP_HOST: mail
       DISPYTCHR_SMTP_PORT: "1025"
@@ -59,6 +59,18 @@ services:
       interval: 2s
       timeout: 5s
       retries: 15
+
+  worker:
+    profiles: [app]
+    image: dispytchr:local
+    pull_policy: never
+    command: ["dispytchr-worker"]
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mail:
+        condition: service_started
 
 volumes:
   db-data:

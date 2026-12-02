@@ -71,3 +71,11 @@ def test_invalid_action_is_a_domain_error() -> None:
 
 def test_email_action_is_hashable() -> None:
     assert hash(send_welcome()) == hash(send_welcome())
+
+
+def test_policy_finds_an_action_by_name() -> None:
+    first, second = send_welcome("first"), send_welcome("second")
+    policy = DispatchPolicy((first, second))
+
+    assert policy.action_named("second") == second
+    assert policy.action_named("missing") is None

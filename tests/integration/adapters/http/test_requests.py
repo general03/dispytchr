@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dispytchr.adapters.inbound.http.settings import HttpSettings
+from dispytchr.application.ports.inbound.run_pending_actions import RunPendingActionsPort
 from dispytchr.domain.model.action_attempt import AttemptOutcome
 from dispytchr.domain.model.contact import ConsentPurpose
 from dispytchr.domain.model.identifiers import SourceId
@@ -155,15 +156,15 @@ class TestActions:
     def sources(self) -> FakeSourceCatalog:
         return FakeSourceCatalog([example_source(actions=(welcome_action(),))])
 
-    def test_every_action_succeeds(
+    def test_actions_are_queued_not_run(
         self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
     ) -> None:
         response = client.post(URL, json=ALICE, headers=ALLOWED)
 
         assert response.status_code == 201
         assert set(response.json()) == {"request_id"}
-        assert [name for name, _ in dispatcher.runs] == ["send-welcome"]
-        assert [a.outcome for a in store.attempts] == [AttemptOutcome.SUCCEEDED]
+        assert dispatcher.runs == []
+        assert [p.action_name for p in store.queued()] == ["send-welcome"]
 
     def test_action_skipped_by_its_cooldown_answers_like_a_success(
         self,
@@ -171,11 +172,14 @@ class TestActions:
         store: FakeStore,
         dispatcher: FakeActionDispatcher,
         clock: FixedClock,
+        worker: RunPendingActionsPort,
     ) -> None:
         sent = client.post(URL, json=ALICE, headers=ALLOWED)
+        worker.run_next()
         clock.advance(timedelta(minutes=10))
 
         skipped = client.post(URL, json=ALICE, headers=ALLOWED)
+        worker.run_next()
 
         assert sent.status_code == skipped.status_code == 201
         assert set(skipped.json()) == set(sent.json()) == {"request_id"}
@@ -185,21 +189,24 @@ class TestActions:
             AttemptOutcome.SKIPPED,
         ]
 
-    def test_action_failure_answers_503_and_keeps_the_capture(
-        self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
+    def test_action_failure_answers_201_and_is_retried_later(
+        self,
+        client: TestClient,
+        store: FakeStore,
+        dispatcher: FakeActionDispatcher,
+        worker: RunPendingActionsPort,
     ) -> None:
         dispatcher.failing = {"send-welcome"}
 
         response = client.post(URL, json=ALICE, headers=ALLOWED)
+        worker.run_next()
 
-        assert response.status_code == 503
-        body = response.json()
-        assert set(body) == {"detail", "request_id"}
-        assert body["detail"]
+        assert response.status_code == 201
         [request] = store.requests
-        assert UUID(body["request_id"]) == request.id.value
-        assert store.contact_by_email("alice@example.com") is not None
+        assert UUID(response.json()["request_id"]) == request.id.value
         assert response.headers["access-control-allow-origin"] == EXAMPLE_ORIGIN
+        [pending] = store.queued()
+        assert (pending.tries, pending.last_error) == (1, "smtp connection refused")
 
     def test_honeypot_runs_no_action(
         self, client: TestClient, store: FakeStore, dispatcher: FakeActionDispatcher
@@ -210,6 +217,7 @@ class TestActions:
 
         assert response.status_code == 201
         assert dispatcher.runs == []
+        assert store.queued() == []
         assert_nothing_stored(store)
 
 
@@ -385,7 +393,7 @@ def test_openapi_documents_every_status(app: FastAPI) -> None:
     # Read from the app: the schema is built even when its route is not served.
     operation = app.openapi()["paths"][URL.replace("example-signup", "{source_id}")]["post"]
 
-    assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429", "503"}
+    assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429"}
 
     def schema(status: str) -> object:
         return operation["responses"][status]["content"]["application/json"]["schema"]
@@ -393,7 +401,6 @@ def test_openapi_documents_every_status(app: FastAPI) -> None:
     for status in ("403", "404", "413", "422", "429"):
         assert schema(status) == {"$ref": "#/components/schemas/ErrorResponse"}
     assert schema("201") == {"$ref": "#/components/schemas/SubmissionResponse"}
-    assert schema("503") == {"$ref": "#/components/schemas/SubmissionFailedResponse"}
     assert operation["requestBody"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SubmissionRequest"
     }

@@ -3,6 +3,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Integer,
     MetaData,
     PrimaryKeyConstraint,
     Table,
@@ -64,5 +65,18 @@ action_attempts = Table(
     Column("outcome", Text, nullable=False),
     Column("error_summary", Text, nullable=True),
     # A request runs each action of its source once.
+    PrimaryKeyConstraint("request_id", "action_name"),
+)
+
+pending_actions = Table(
+    "pending_actions",
+    metadata,
+    Column("request_id", Uuid, ForeignKey("customer_requests.id"), nullable=False),
+    Column("action_name", Text, nullable=False),
+    Column("position", Integer, nullable=False),
+    Column("tries", Integer, nullable=False),
+    Column("due_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("locked_until", DateTime(timezone=True), nullable=True),
+    Column("last_error", Text, nullable=True),
     PrimaryKeyConstraint("request_id", "action_name"),
 )
