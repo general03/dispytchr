@@ -66,30 +66,30 @@ are required: the application MUST NOT fall back to the example shipped with dis
 
 The system SHALL expose `POST /sources/{source_id}/requests` accepting a JSON body with
 `email` (string, required), `newsletter_consent` (boolean, optional, defaults to
-`false`) and `website` (string, optional, honeypot). Once the request is stored, the
-system SHALL run the source's actions and answer `201 Created` when none of them failed
-(each one succeeded or was skipped), `503 Service Unavailable` otherwise.
+`false`) and `website` (string, optional, honeypot). Once the request and its actions are
+stored, the system SHALL answer `201 Created`. The answer MUST NOT depend on the outcome
+of the actions, which run later.
 
 #### Scenario: Valid submission
 
 - **WHEN** a client posts `{"email": "alice@example.com", "newsletter_consent": true}`
-  to `/sources/example-signup/requests` from an allowed origin and every action succeeds
+  to `/sources/example-signup/requests` from an allowed origin
 - **THEN** the system responds `201 Created` with a body `{"request_id": "<id>"}`
 - **AND** the request and the contact are stored as described in `contact-store`
-
-#### Scenario: Action skipped by its cooldown
-
-- **WHEN** a valid submission is stored and its only action is skipped because of the
-  per-contact cooldown
-- **THEN** the system responds `201 Created`, exactly as when the email is sent, so the
-  answer does not reveal that the address is already known
+- **AND** the actions of the source are queued
 
 #### Scenario: Action failure
 
-- **WHEN** a valid submission is stored but one of its actions fails
-- **THEN** the system responds `503 Service Unavailable` with a body
-  `{"detail": "...", "request_id": "<id>"}`
-- **AND** the request and the contact remain stored
+- **WHEN** a valid submission is stored while the SMTP server is unreachable
+- **THEN** the system responds `201 Created`
+- **AND** the email action is retried later as described in `action-dispatch`
+
+#### Scenario: Action skipped by its cooldown
+
+- **WHEN** a valid submission is stored for a contact who received the email a few
+  minutes ago
+- **THEN** the system responds `201 Created`, exactly as for a new contact, so the answer
+  does not reveal that the address is already known
 
 #### Scenario: Unknown source
 
