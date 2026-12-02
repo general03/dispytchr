@@ -55,6 +55,7 @@ docker compose up -d --wait   # PostgreSQL 17 on :5432 and Mailpit (SMTP on :102
 make migrate      # alembic upgrade head
 make dev          # development server, auto-reload on :8000
 make worker       # runs the queued actions: emails sent to Mailpit
+make export-newsletter   # contacts with a newsletter consent, as CSV (see below)
 make run          # production mode (uvicorn, no access log)
 ```
 
@@ -258,6 +259,42 @@ action is skipped when the contact already received it successfully within its c
 (e.g. 1 hour); the answer is still `201`, so it does not reveal whether
 an address is known.
 
+## Exporting the newsletter contacts
+
+Some newsletter platforms (Substack, for one) have no API to add a subscriber, but import
+a CSV list. `dispytchr-export-newsletter` lists the contacts with an active newsletter
+consent, one address per line after the header `email`, ordered by their first consent.
+An address starting with `=`, `+` or `-` is left out: a spreadsheet would read it as a
+formula. It reads only: nothing is stored or changed.
+
+```bash
+make export-newsletter                          # every consenting contact, on standard output
+make export-newsletter SINCE=2026-12-01         # consent granted or renewed on or after that day (UTC)
+make export-newsletter LAST_DAYS=7              # ... in the last 7 days
+make export-newsletter SEND_TO=owner@example.org   # emailed as an attachment
+```
+
+Like `make worker`, `make export-newsletter` sends to the local Mailpit unless
+`DISPYTCHR_SMTP_*` are set (in `.env`, for example).
+
+The command itself takes the same options: `--since YYYY-MM-DD` or `--last-days N` (not both),
+and `--send-to ADDRESS`, which emails the CSV through the configured SMTP server instead
+of writing it, with the number of contacts and the period in the subject. The email is
+sent even when nobody is listed. Logs give the number of contacts, never an address. An
+invalid option stops the command before anything is read; an email refused by the SMTP
+server ends it with status 1 and a short summary such as `smtp timeout`.
+
+Where nobody can open a shell next to dispytchr (a serverless container with a private
+database, for example), run it as a scheduled job with the image and settings of the API,
+for example weekly: `dispytchr-export-newsletter --last-days 7 --send-to <your address>`.
+If a run fails, run it again with `--since` the day of the last successful run.
+
+The file holds personal data: send it only to yourself, import it (in Substack:
+Subscribers, Import), then delete the file and the email. Name the newsletter platform in
+your privacy notice and in the consent wording (and bump `consent_wording_version` when the
+wording changes). Unsubscribing happens in the newsletter platform and is not synced back;
+a contact listed again has consented again.
+
 ## Architecture
 
 ```
@@ -275,6 +312,7 @@ src/dispytchr/
 ├── adapters/            # technology-specific implementations
 │   ├── inbound/
 │   │   ├── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
+│   │   ├── newsletter_export/  # dispytchr-export-newsletter command line
 │   │   └── worker/      # worker loop: polling, --once, stop signals
 │   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), in_memory/,
 │                        # telemetry/ (OpenTelemetry), system clock & ids
@@ -282,7 +320,8 @@ src/dispytchr/
 ├── settings.py          # settings from DISPYTCHR_* environment variables (read by bootstrap)
 ├── sources.py           # example request sources (used by `make dev`)
 ├── asgi.py              # ASGI entrypoint: create_app(bootstrap())
-└── worker.py            # dispytchr-worker entrypoint: run_worker(bootstrap())
+├── worker.py            # dispytchr-worker entrypoint: run_worker(bootstrap())
+└── export_newsletter.py # dispytchr-export-newsletter entrypoint
 ```
 
 ### Use case or application service?

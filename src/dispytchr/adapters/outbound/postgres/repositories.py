@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Connection, RowMapping, and_, or_, select
+from sqlalchemy import ColumnElement, Connection, RowMapping, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from dispytchr.adapters.outbound.postgres.mappers import (
@@ -25,7 +25,7 @@ from dispytchr.adapters.outbound.postgres.tables import (
 )
 from dispytchr.application.ports.outbound.storage import ContactAlreadyExists
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
-from dispytchr.domain.model.contact import Contact
+from dispytchr.domain.model.contact import ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, RequestId
@@ -54,6 +54,35 @@ class SqlContactRepository:
             .one_or_none()
         )
         return None if row is None else self._with_consents(row)
+
+    def with_active_consent(
+        self, purpose: ConsentPurpose, since: Timestamp | None
+    ) -> Sequence[Contact]:
+        first_granted = func.min(consents.c.granted_at)
+        query = (
+            select(contacts)
+            .join(consents, consents.c.contact_id == contacts.c.id)
+            .where(consents.c.purpose == purpose.value)
+            .group_by(contacts.c.id)
+            .order_by(first_granted, contacts.c.id)
+        )
+        if since is not None:
+            query = query.having(func.max(consents.c.granted_at) >= since.value)
+        rows = self._connection.execute(query).mappings().all()
+        proofs = self._proofs_by_contact([row["id"] for row in rows])
+        return [contact_from_rows(row, proofs.get(row["id"], [])) for row in rows]
+
+    def _proofs_by_contact(self, contact_ids: Sequence[UUID]) -> dict[UUID, list[RowMapping]]:
+        """The consents rows of all these contacts in one query, oldest first per contact."""
+        proofs: dict[UUID, list[RowMapping]] = {}
+        rows = self._connection.execute(
+            select(consents)
+            .where(consents.c.contact_id.in_(contact_ids))
+            .order_by(consents.c.granted_at, consents.c.id)
+        ).mappings()
+        for row in rows:
+            proofs.setdefault(row["contact_id"], []).append(row)
+        return proofs
 
     def _with_consents(self, row: RowMapping) -> Contact:
         proofs = self._connection.execute(

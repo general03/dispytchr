@@ -36,6 +36,7 @@ dependencies = [
 
 [project.scripts]
 dispytchr-worker = "dispytchr.worker:main"
+dispytchr-export-newsletter = "dispytchr.export_newsletter:main"
 
 [project.urls]
 Homepage = "https://github.com/general03/dispytchr"

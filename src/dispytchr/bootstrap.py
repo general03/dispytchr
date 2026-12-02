@@ -27,6 +27,7 @@ from dispytchr.application.ports.outbound.source_catalog import SourceCatalog
 from dispytchr.application.services.email_action_executor import EmailActionExecutor
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
+from dispytchr.application.use_cases.export_newsletter_contacts import ExportNewsletterContacts
 from dispytchr.application.use_cases.run_pending_actions import RunPendingActions
 from dispytchr.settings import Settings
 
@@ -64,8 +65,9 @@ def bootstrap(settings: Settings | None = None) -> Application:
         username=settings.smtp.username,
         password=settings.smtp.password,
     )
+    email_sender = InstrumentedEmailSender(sender, telemetry.tracer_provider)
     actions = EmailActionExecutor(
-        sender=InstrumentedEmailSender(sender, telemetry.tracer_provider),
+        sender=email_sender,
         templates=load_templates(Path(settings.templates_dir)),
         sources=sources.all(),
     )
@@ -85,6 +87,9 @@ def bootstrap(settings: Settings | None = None) -> Application:
                 actions, telemetry.tracer_provider, telemetry.meter_provider
             ),
             observer=observer,
+        ),
+        export_newsletter_contacts=ExportNewsletterContacts(
+            unit_of_work=unit_of_work, clock=clock, sender=email_sender
         ),
     )
     _log_start(settings, sources)

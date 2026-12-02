@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Newsletter export: `dispytchr-export-newsletter` lists, as CSV (header `email`), the
+  contacts with an active newsletter consent, for a newsletter platform that imports
+  lists (such as Substack). `--since YYYY-MM-DD` or `--last-days N` keep the consents
+  granted or renewed in that period; `--send-to ADDRESS` emails the file as an attachment
+  instead of writing it to standard output, so a scheduled job can run it.
+  `make export-newsletter [SINCE=…] [LAST_DAYS=…] [SEND_TO=…]` runs it locally. Logs give
+  the number of contacts, never an address. Addresses starting with `=`, `+` or `-` are
+  left out, so a spreadsheet does not run them as formulas.
+- Emails may carry attachments (`OutgoingEmail.attachments`).
 - Observability with OpenTelemetry: one trace per request (with spans for SQL statements,
   actions and email sends), metrics (captured requests, action attempts per outcome,
   action duration, HTTP request duration per route and status code) and log records at

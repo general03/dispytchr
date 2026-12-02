@@ -30,7 +30,7 @@ plug in from the outside through explicit contracts.
 | `application` | Use cases; inbound ports (offered) and outbound ports (needed); application services (`services/`, see [Application services](#application-services)) | stdlib, `domain`, `application` |
 | `adapters.inbound` | Translate an external stimulus (HTTP request, worker loop) into a call to an inbound port | everything except the composition root and `adapters.outbound` |
 | `adapters.outbound` | Implement an outbound port with a concrete technology | everything except the composition root and `adapters.inbound` |
-| `bootstrap`, `asgi`, `worker` | Composition root: build use cases with their adapters, then the FastAPI app or the worker | everything |
+| `bootstrap`, `asgi`, `worker`, `export_newsletter` | Composition root: build use cases with their adapters, then the FastAPI app, the worker or the export command | everything |
 | `settings` | Settings read from `DISPYTCHR_*` environment variables, plus whether telemetry export is on (see [Observability](#observability)); imported only by `bootstrap` | stdlib |
 | `sources` | Declared request sources (configuration as code); imported only by `bootstrap` | stdlib, `domain` |
 
@@ -89,7 +89,8 @@ of the **composition root**, which sits outside the hexagon:
   the use cases. It also builds the `Telemetry`, wraps the action dispatcher and the email
   sender in their instrumented decorators, and returns the tracer and meter providers.
   `asgi.py` builds the FastAPI app from it and instruments it; `worker.py` hands the
-  `RunPendingActions` use case to the worker loop. All three may import any module.
+  `RunPendingActions` use case to the worker loop; `export_newsletter.py` hands the use
+  cases to the export command line. All four may import any module.
 - `settings.py` is configuration read by `bootstrap.py` only. The sources come from the
   module named by `DISPYTCHR_SOURCES_MODULE`, loaded by the outbound adapter
   `in_memory/sources_module.load_sources` (like `email/templates.load_templates` for the
@@ -102,7 +103,7 @@ in-memory source catalog for a database one changes one line of `bootstrap.py`, 
 neither the use case nor the router.
 
 Red flags: a use case or a router importing a concrete adapter, an adapter importing
-`bootstrap`, `asgi`, `worker`, `settings` or `sources`, or an inbound adapter importing an outbound
+`bootstrap`, `asgi`, `worker`, `export_newsletter`, `settings` or `sources`, or an inbound adapter importing an outbound
 one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 
 ## Conventions
@@ -143,10 +144,11 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 |------|-----------|----------------|
 | `CaptureRequestPort` (`IncomingCustomerRequest` → `CaptureResult`) | inbound | `CaptureRequest` use case |
 | `RunPendingActionsPort` (`run_next() -> bool`) | inbound | `RunPendingActions` use case |
+| `ExportNewsletterContactsPort` (`ExportPeriod`, optional `send_to: Email` → `ExportFile`) | inbound | `ExportNewsletterContacts` use case |
 | `SourceCatalog` | outbound | `adapters/outbound/in_memory.InMemorySourceCatalog` (built from the `SOURCES` of `DISPYTCHR_SOURCES_MODULE`, loaded by `load_sources`, plus `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`) |
 | `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `attempts: ActionAttemptRepository`, `pending_actions: PendingActionRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
 | `ActionDispatcher` (raises `ActionFailed`) | outbound | `application/services.EmailActionExecutor` |
-| `EmailSender` (`OutgoingEmail`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
+| `EmailSender` (`OutgoingEmail` with optional `attachments`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
 | `Clock` | outbound | `adapters/outbound/system.SystemClock` |
 | `IdGenerator` | outbound | `adapters/outbound/system.UuidV7Generator` |
 | `CaptureObserver` (`request_captured`, `action_attempted`, `action_try_failed`) | outbound | `adapters/outbound/telemetry.OtelCaptureObserver` |
@@ -165,6 +167,7 @@ an email:
 |---------|------|
 | `EmailActionExecutor` | Implements the `ActionDispatcher` port on top of the `EmailSender` port: finds the action's template, fills it with the action's parameters, addresses it to the contact and hands the `OutgoingEmail` to the sender. It checks every declared action when built (known template, every placeholder given), so a broken declaration stops the start-up instead of failing on a visitor's request. |
 | `EmailTemplate` | Subject and bodies of an email with `$name` placeholders. Escapes the values in the HTML body only. |
+| `NewsletterExportFile` | Builds the CSV of the newsletter export (header `email`, one address per line, stdlib `csv`) and its dated filename. Leaves out the addresses a spreadsheet would read as a formula (starting with `=`, `+` or `-`). |
 
 Why not elsewhere:
 
@@ -254,6 +257,33 @@ once each attempt is committed, the worker calls `CaptureObserver.action_attempt
 HTTP protections (origin, CORS, rate limit, honeypot, body size) are concerns of the
 inbound adapter, not business rules. The rate limiter is in memory, so the API runs as a
 single worker. Client IPs never leave the HTTP adapter.
+
+## Newsletter export flow
+
+`dispytchr-export-newsletter` lists the contacts with an active newsletter consent as a
+CSV file, for a newsletter platform that only imports lists. It is a short command, so a
+scheduled job can run it where nobody can open a shell.
+
+```
+export_newsletter.py ──► adapters/inbound/newsletter_export  argparse: --since | --last-days,
+  │                                                          --send-to (Email.parse); a wrong
+  │                                                          option exits 2 before bootstrap()
+  ▼
+ExportNewsletterContacts.execute(period, send_to)
+  ├─ with unit_of_work(): contacts.with_active_consent(NEWSLETTER, period.start(now))
+  │     one query: contacts joined with their consents, a proof granted on or after
+  │     the start, ordered by first proof; no commit
+  ├─ NewsletterExportFile.build(emails, today) → ExportFile(filename, content, count)
+  └─ with send_to: EmailSender.send(OutgoingEmail(..., attachments=(Attachment(...),)))
+        EmailNotSent → exit 1 with its summary
+without --send-to: the command line writes ExportFile.content to standard output
+log "newsletter exported" (count, sent)                never an address
+```
+
+The use case sends the email, not the command line (an inbound adapter does not write through an
+outbound port). An unexpected error is logged like in the worker, without its message,
+and the command exits with status 1. The file is fully built before the first byte is
+written or sent, so a failure never leaves half a file.
 
 ## Persistence (PostgreSQL)
 

@@ -107,6 +107,11 @@ class SmtpEmailSender:
         message["Message-ID"] = make_msgid(domain=self._message_id_domain)
         message.set_content(email.text_body)
         message.add_alternative(email.html_body, subtype="html")
+        for attachment in email.attachments:
+            maintype, subtype = attachment.media_type.split("/", 1)
+            message.add_attachment(
+                attachment.content, maintype, subtype, filename=attachment.filename
+            )
         return message
 
     @classmethod

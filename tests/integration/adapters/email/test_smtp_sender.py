@@ -8,6 +8,7 @@ import pytest
 
 from dispytchr.adapters.outbound.email.smtp_sender import SmtpEmailSender, SmtpSecurity
 from dispytchr.application.ports.outbound.email_sender import (
+    Attachment,
     EmailNotSent,
     EmailSender,
     OutgoingEmail,
@@ -62,6 +63,23 @@ def test_message_is_delivered_with_both_parts_and_no_attachment(mailpit: Mailpit
     assert 'href="https://files.example/guide.pdf"' in str(message["HTML"])
     assert message["Attachments"] == []
     assert str(message["MessageID"]).endswith("@sender.example")
+
+
+def test_attachment_arrives_with_its_filename_and_content(mailpit: Mailpit) -> None:
+    csv = b"email\r\nbob@example.com\r\n"
+    email = dataclasses.replace(EMAIL, attachments=(Attachment("export.csv", "text/csv", csv),))
+
+    plain_sender(mailpit.host, mailpit.smtp_port).send(email)
+
+    [message] = mailpit.messages()
+    attachments = message["Attachments"]
+    assert isinstance(attachments, list)
+    [attachment] = attachments
+    assert attachment["FileName"] == "export.csv"
+    assert attachment["ContentType"] == "text/csv"
+    part = mailpit.api.get(f"/api/v1/message/{message['ID']}/part/{attachment['PartID']}")
+    assert part.content == csv
+    assert "https://files.example/guide.pdf" in str(message["Text"])
 
 
 def test_accepted_email_is_logged_without_recipient(

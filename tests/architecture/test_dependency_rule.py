@@ -20,6 +20,7 @@ COMPOSITION_ROOT = (
     f"{PACKAGE}.bootstrap",
     f"{PACKAGE}.asgi",
     f"{PACKAGE}.worker",
+    f"{PACKAGE}.export_newsletter",
     f"{PACKAGE}.settings",
     f"{PACKAGE}.sources",
 )
@@ -93,7 +94,15 @@ def python_files(*layers: str) -> list[Path]:
 
 
 COMPOSITION_ROOT_FILES = sorted(
-    PACKAGE_ROOT / f"{name}.py" for name in ("bootstrap", "asgi", "worker", "settings", "sources")
+    PACKAGE_ROOT / f"{name}.py"
+    for name in (
+        "bootstrap",
+        "asgi",
+        "worker",
+        "export_newsletter",
+        "settings",
+        "sources",
+    )
 )
 CHECKED_FILES = python_files("domain", "application", "adapters") + COMPOSITION_ROOT_FILES
 
@@ -107,6 +116,7 @@ def test_scanner_sees_every_layer() -> None:
         "bootstrap",
         "asgi",
         "worker",
+        "export_newsletter",
         "settings",
         "sources",
     }
@@ -164,6 +174,22 @@ def test_layer_respects_dependency_rule(path: Path) -> None:
             "adapters/inbound/worker/x.py",
             "from dispytchr.adapters.outbound.postgres import SqlUnitOfWorkFactory\n",
             "dispytchr.adapters.inbound.worker.x imports dispytchr.adapters.outbound.postgres",
+        ),
+        (
+            "adapters/inbound/newsletter_export/x.py",
+            "from dispytchr.export_newsletter import main\n",
+            "dispytchr.adapters.inbound.newsletter_export.x imports dispytchr.export_newsletter",
+        ),
+        (
+            "adapters/inbound/newsletter_export/x.py",
+            "from dispytchr.adapters.outbound.email import SmtpEmailSender\n",
+            "dispytchr.adapters.inbound.newsletter_export.x imports "
+            "dispytchr.adapters.outbound.email",
+        ),
+        (
+            "export_newsletter.py",
+            "from dispytchr.settings import Settings\n",
+            "dispytchr.export_newsletter imports dispytchr.settings",
         ),
         (
             "worker.py",

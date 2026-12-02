@@ -494,3 +494,60 @@ def test_capture_then_worker_on_postgres(engine: Engine, unit_of_work: UnitOfWor
         success = uow.attempts.last_success(contact.id, "send-welcome")
     assert success is not None
     assert success.outcome is AttemptOutcome.SUCCEEDED
+
+
+# Newsletter export
+
+
+def consenting_contact(unit_of_work: UnitOfWorkFactory, n: int, *granted_days: int) -> Contact:
+    """Stores contact `n` with one newsletter proof per day after NOW (none: no consent)."""
+    contact = Contact.new(ContactId(uuid(n)), Email.parse(f"contact{n}@example.com"), NOW)
+    requests = [
+        request_for(contact, 10 * n + k, at=Timestamp(NOW.value + timedelta(days=day)))
+        for k, day in enumerate(granted_days)
+    ]
+    for k, request in enumerate(requests):
+        contact.record_newsletter_consent(proof_for(request, 10 * n + k))
+    with unit_of_work() as uow:
+        uow.contacts.save(contact)
+        for request in requests:
+            uow.requests.add(request)
+        uow.commit()
+    return contact
+
+
+def with_newsletter_consent(
+    unit_of_work: UnitOfWorkFactory, since: Timestamp | None = None
+) -> list[Contact]:
+    with unit_of_work() as uow:
+        return list(uow.contacts.with_active_consent(ConsentPurpose.NEWSLETTER, since))
+
+
+def test_contacts_with_consent_are_rebuilt_in_order_of_first_proof(
+    unit_of_work: UnitOfWorkFactory,
+) -> None:
+    late = consenting_contact(unit_of_work, 1, 3, 5)
+    consenting_contact(unit_of_work, 2)
+    early = consenting_contact(unit_of_work, 3, 1)
+
+    assert with_newsletter_consent(unit_of_work) == [early, late]
+
+
+def test_since_keeps_proofs_granted_on_or_after_it(unit_of_work: UnitOfWorkFactory) -> None:
+    consenting_contact(unit_of_work, 1, 1)
+    on_boundary = consenting_contact(unit_of_work, 2, 2)
+    since = Timestamp(NOW.value + timedelta(days=2))
+
+    assert with_newsletter_consent(unit_of_work, since) == [on_boundary]
+
+
+def test_renewal_after_since_lists_the_contact_with_all_its_proofs(
+    unit_of_work: UnitOfWorkFactory,
+) -> None:
+    renewed = consenting_contact(unit_of_work, 1, 1, 4)
+    since = Timestamp(NOW.value + timedelta(days=2))
+
+    [listed] = with_newsletter_consent(unit_of_work, since)
+
+    assert listed == renewed
+    assert len(listed.consents[ConsentPurpose.NEWSLETTER].proofs) == 2

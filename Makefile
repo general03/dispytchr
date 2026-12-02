@@ -18,7 +18,7 @@ DISPYTCHR_DATABASE_URL ?= postgresql+psycopg://dispytchr:dispytchr@localhost:$(D
 export DISPYTCHR_DATABASE_URL
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock dev worker run local logs request clear-cooldown down migrate test lint format typecheck check clean
+.PHONY: help install lock dev worker export-newsletter run local logs request clear-cooldown down migrate test lint format typecheck check clean
 
 help:
 	@grep -E '^[a-z-]+:' $(firstword $(MAKEFILE_LIST)) | cut -d: -f1 | sort -u
@@ -30,15 +30,16 @@ install:
 lock:
 	uv lock
 
-# `make dev` serves the example sources and `make worker` sends their emails to the local
-# Mailpit (start it with `docker compose up -d --wait`, PostgreSQL included),
-# unless DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR and DISPYTCHR_SMTP_* are set.
-dev worker: export DISPYTCHR_SMTP_HOST ?= localhost
-dev worker: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
-dev worker: export DISPYTCHR_SMTP_SECURITY ?= none
-dev worker: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
-dev worker: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
-dev worker: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
+# `make dev` serves the example sources, and `make worker` and `make export-newsletter`
+# send their emails to the local Mailpit (start it with `docker compose up -d --wait`,
+# PostgreSQL included), unless DISPYTCHR_SOURCES_MODULE, DISPYTCHR_TEMPLATES_DIR and
+# DISPYTCHR_SMTP_* are set.
+dev worker export-newsletter: export DISPYTCHR_SMTP_HOST ?= localhost
+dev worker export-newsletter: export DISPYTCHR_SMTP_PORT ?= $(MAIL_SMTP_PORT)
+dev worker export-newsletter: export DISPYTCHR_SMTP_SECURITY ?= none
+dev worker export-newsletter: export DISPYTCHR_SMTP_FROM ?= dispytchr dev <dev@localhost>
+dev worker export-newsletter: export DISPYTCHR_SOURCES_MODULE ?= dispytchr.sources
+dev worker export-newsletter: export DISPYTCHR_TEMPLATES_DIR ?= src/dispytchr/adapters/outbound/email/templates
 dev: export DISPYTCHR_API_DOCS ?= true
 # `--no-access-log`: the access log writes the client IP, which must never be logged.
 dev:
@@ -47,6 +48,11 @@ dev:
 # Runs the queued actions; `make worker ONCE=true` runs the due ones, then exits.
 worker:
 	uv run dispytchr-worker $(if $(filter true,$(ONCE)),--once)
+
+# Lists the contacts with a newsletter consent as CSV, or emails the file with SEND_TO.
+# `@`: make does not echo the command into the CSV.
+export-newsletter:
+	@uv run dispytchr-export-newsletter $(if $(SINCE),--since "$(SINCE)") $(if $(LAST_DAYS),--last-days "$(LAST_DAYS)") $(if $(SEND_TO),--send-to "$(SEND_TO)")
 
 run:
 	uv run uvicorn $(APP) --no-access-log --host $(HOST) --port $(PORT)

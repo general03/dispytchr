@@ -14,7 +14,7 @@ from dispytchr.application.ports.outbound.storage import ContactAlreadyExists
 from dispytchr.domain.errors import UnknownSource
 from dispytchr.domain.model.action import Action, EmailAction
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
-from dispytchr.domain.model.contact import Contact
+from dispytchr.domain.model.contact import ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, RequestId, SourceId
@@ -111,6 +111,23 @@ class FakeContactRepository:
             self._store.stale_email_reads -= 1
             return None
         found = next((c for c in self._contacts.values() if c.email == email), None)
+        return copy.deepcopy(found)
+
+    def with_active_consent(
+        self, purpose: ConsentPurpose, since: Timestamp | None
+    ) -> Sequence[Contact]:
+        def matches(contact: Contact) -> bool:
+            consent = contact.active_consent(purpose)
+            return consent is not None and (
+                since is None or any(p.granted_at >= since for p in consent.proofs)
+            )
+
+        def first_granted(contact: Contact) -> Timestamp:
+            consent = contact.active_consent(purpose)
+            assert consent is not None
+            return consent.granted_at
+
+        found = sorted(filter(matches, self._contacts.values()), key=first_granted)
         return copy.deepcopy(found)
 
     def save(self, contact: Contact) -> None:

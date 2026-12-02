@@ -14,10 +14,14 @@ from dispytchr.application.ports.inbound.capture_request import (
     IncomingCustomerRequest,
 )
 from dispytchr.application.use_cases import UseCases
+from dispytchr.application.use_cases.export_newsletter_contacts import ExportNewsletterContacts
 from dispytchr.domain.model.source import RateLimit
 from tests.unit.fakes import (
     EXAMPLE_ORIGIN,
+    FakeEmailSender,
     FakeSourceCatalog,
+    FakeStore,
+    FixedClock,
     SequentialIds,
     example_source,
     welcome_action,
@@ -118,11 +122,22 @@ class IdleWorker:
         return False
 
 
+def failing_use_cases() -> UseCases:
+    store = FakeStore()
+    return UseCases(
+        capture_request=FailingCapture(),
+        run_pending_actions=IdleWorker(),
+        export_newsletter_contacts=ExportNewsletterContacts(
+            unit_of_work=store.unit_of_work, clock=FixedClock(), sender=FakeEmailSender()
+        ),
+    )
+
+
 @pytest.fixture
 def failing_client(memory: InMemoryTelemetry) -> Iterator[TestClient]:
     sources = FakeSourceCatalog([example_source()])
     app = create_app(
-        UseCases(capture_request=FailingCapture(), run_pending_actions=IdleWorker()),
+        failing_use_cases(),
         sources=sources,
         ids=SequentialIds(),
         settings=HttpSettings(),

@@ -9,10 +9,12 @@ from dispytchr.adapters.inbound.http.settings import HttpSettings
 from dispytchr.application.ports.inbound.run_pending_actions import RunPendingActionsPort
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
+from dispytchr.application.use_cases.export_newsletter_contacts import ExportNewsletterContacts
 from dispytchr.application.use_cases.run_pending_actions import RunPendingActions
 from tests.unit.fakes import (
     FakeActionDispatcher,
     FakeCaptureObserver,
+    FakeEmailSender,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
@@ -86,7 +88,13 @@ def app(
         ids=ids,
         observer=observer,
     )
-    use_cases = UseCases(capture_request=capture, run_pending_actions=worker)
+    use_cases = UseCases(
+        capture_request=capture,
+        run_pending_actions=worker,
+        export_newsletter_contacts=ExportNewsletterContacts(
+            unit_of_work=store.unit_of_work, clock=clock, sender=FakeEmailSender()
+        ),
+    )
     return create_app(use_cases, sources=sources, ids=ids, settings=settings)
 
 

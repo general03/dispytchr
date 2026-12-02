@@ -5,11 +5,20 @@ from dispytchr.domain.model.email import Email
 
 
 @dataclass(frozen=True, slots=True)
+class Attachment:
+    filename: str
+    media_type: str
+    """A bare `type/subtype`, such as `text/csv`."""
+    content: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class OutgoingEmail:
     to: Email
     subject: str
     text_body: str
     html_body: str
+    attachments: tuple[Attachment, ...] = ()
 
 
 class EmailNotSent(Exception):

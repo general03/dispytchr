@@ -4,7 +4,7 @@ from types import TracebackType
 from typing import Protocol, Self
 
 from dispytchr.domain.model.action_attempt import ActionAttempt
-from dispytchr.domain.model.contact import Contact
+from dispytchr.domain.model.contact import ConsentPurpose, Contact
 from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, RequestId
@@ -22,6 +22,16 @@ class ContactRepository(Protocol):
         ...
 
     def get_by_email(self, email: Email) -> Contact | None: ...
+
+    def with_active_consent(
+        self, purpose: ConsentPurpose, since: Timestamp | None
+    ) -> Sequence[Contact]:
+        """Contacts with an active consent for `purpose`, oldest first consent first.
+
+        With `since`, only those with a proof granted at or after it (a new or renewed
+        consent).
+        """
+        ...
 
     def save(self, contact: Contact) -> None:
         """Insert the contact if new, and store the consent proofs not stored yet.
