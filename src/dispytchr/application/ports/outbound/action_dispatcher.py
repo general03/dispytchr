@@ -2,6 +2,7 @@ from typing import Protocol
 
 from dispytchr.domain.model.action import Action
 from dispytchr.domain.model.contact import Contact
+from dispytchr.domain.model.customer_request import CustomerRequest
 
 
 class ActionFailed(Exception):
@@ -12,6 +13,9 @@ class ActionFailed(Exception):
 
 
 class ActionDispatcher(Protocol):
-    def run(self, action: Action, contact: Contact) -> None:
-        """Run the action for the contact. Raises `ActionFailed` if it does not succeed."""
+    def run(self, action: Action, request: CustomerRequest, contact: Contact) -> None:
+        """Run the action for the request of the contact.
+
+        Raises `ActionFailed` if it does not succeed.
+        """
         ...

@@ -111,6 +111,7 @@ DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates
 | `DISPYTCHR_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` (implicit TLS, usually port 465), or `none` (plain text, local Mailpit only) |
 | `DISPYTCHR_SMTP_USERNAME`, `DISPYTCHR_SMTP_PASSWORD` | *(none)* | SMTP login, skipped when the username is empty |
 | `DISPYTCHR_SMTP_TIMEOUT` | `10` | Seconds before an SMTP exchange is abandoned and the attempt recorded as failed |
+| `DISPYTCHR_SLACK_WEBHOOK_URL` | *(none)* | Slack incoming webhook (`https` only) where notification actions post; required as soon as a source declares one. A secret: anyone with it can post in the channel |
 | `DISPYTCHR_SOURCES_MODULE` | *(required)* | Importable Python module whose `SOURCES` tuple declares your sources (`make dev` uses the example `dispytchr.sources`) |
 | `DISPYTCHR_TEMPLATES_DIR` | *(required)* | Directory of your email templates (`make dev` uses the example in `src/dispytchr/adapters/outbound/email/templates`) |
 
@@ -159,6 +160,31 @@ source's `consent_wording_version`.
 
 The rate limiter is in memory: run a **single worker** process.
 
+### Notifying your team on Slack
+
+A source can also declare a `NotificationAction`, which posts one line to a Slack channel
+for each captured request:
+
+```python
+from dispytchr.domain.model.action import EmailAction, NotificationAction
+
+actions=(
+    EmailAction(name="send-welcome", ...),
+    NotificationAction(name="notify-team"),
+),
+```
+
+1. In Slack, create an app with an **incoming webhook** for the channel
+   (*Features* → *Incoming Webhooks* → *Add New Webhook*).
+2. Set `DISPYTCHR_SLACK_WEBHOOK_URL` to the webhook URL, then add the action to your
+   sources (the other order stops the application at start-up).
+
+The message is `New request on <source id> (newsletter: yes)` (or `no`): "yes" when this
+request gave the newsletter consent. It never holds the contact's email address nor any
+other field of the form, so no personal data reaches Slack. Every request is notified,
+a resubmission included (no cooldown). Like an email, the notification runs in the
+worker and is retried when Slack does not accept it.
+
 ## Observability
 
 dispytchr reports traces, metrics and logs with [OpenTelemetry](https://opentelemetry.io/).
@@ -203,7 +229,7 @@ What dispytchr reports:
 | Name | Kind | Attributes |
 |------|------|------------|
 | `POST /sources/{source_id}/requests` | span | route, method, status code; child spans for each SQL statement, action and email send (`/health` is not traced) |
-| `action <name>` | span | `dispytchr.action.name`, `dispytchr.action.template`; error status with the summary when the action fails |
+| `action <name>` | span | `dispytchr.action.name`, `dispytchr.action.template` (email actions only); error status with the summary when the action fails |
 | `email send` | span | none; error status with the summary (e.g. `smtp timeout`) |
 | `http.server.request.duration` | histogram (s) | `http.route`, `http.request.method`, `http.response.status_code` (counts the `429` answers too) |
 | `dispytchr.requests.captured` | counter | `dispytchr.source.id` |
@@ -314,8 +340,8 @@ src/dispytchr/
 │   │   ├── http/        # FastAPI: app factory, routers, Pydantic schemas, error mapping
 │   │   ├── newsletter_export/  # dispytchr-export-newsletter command line
 │   │   └── worker/      # worker loop: polling, --once, stop signals
-│   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), in_memory/,
-│                        # telemetry/ (OpenTelemetry), system clock & ids
+│   └── outbound/        # postgres/ (+ Alembic migrations), email/ (SMTP + templates), slack/,
+│                        # in_memory/, telemetry/ (OpenTelemetry), system clock & ids
 ├── bootstrap.py         # composition root: wires adapters to ports
 ├── settings.py          # settings from DISPYTCHR_* environment variables (read by bootstrap)
 ├── sources.py           # example request sources (used by `make dev`)

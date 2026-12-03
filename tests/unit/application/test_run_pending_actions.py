@@ -13,7 +13,7 @@ from dispytchr.application.use_cases.run_pending_actions import (
     NO_LONGER_DECLARED,
     RunPendingActions,
 )
-from dispytchr.domain.model.action import Action
+from dispytchr.domain.model.action import Action, NotificationAction
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import RequestId, SourceId
@@ -117,6 +117,7 @@ def test_queued_action_is_run_and_finished(
     assert setup.worker.run_next() is True
 
     assert dispatcher.runs == [("send-welcome", Email("alice@example.com"))]
+    assert dispatcher.requests == [request_id]
     assert store.attempts == [ActionAttempt.succeeded(request_id, "send-welcome", clock.now())]
     assert store.queued() == []
     assert setup.worker.run_next() is False
@@ -263,6 +264,24 @@ def test_action_within_its_cooldown_is_skipped(
     assert len(dispatcher.runs) == 1
     assert outcomes(store, second) == [("send-welcome", AttemptOutcome.SKIPPED)]
     assert store.queued() == []
+
+
+def test_action_without_cooldown_runs_for_every_request_of_a_contact(
+    store: FakeStore,
+    clock: FixedClock,
+    dispatcher: FakeActionDispatcher,
+    observer: FakeCaptureObserver,
+) -> None:
+    setup = Setup(store, clock, dispatcher, observer, (NotificationAction("notify-team"),))
+    first = setup.submit("alice@example.com")
+    setup.drain()
+    clock.advance(timedelta(minutes=1))
+
+    second = setup.submit("alice@example.com")
+    setup.drain()
+
+    assert dispatcher.requests == [first, second]
+    assert outcomes(store, second) == [("notify-team", AttemptOutcome.SUCCEEDED)]
 
 
 def test_cooldown_is_per_contact(setup: Setup, dispatcher: FakeActionDispatcher) -> None:

@@ -62,6 +62,11 @@ class Contact:
     def active_consent(self, purpose: ConsentPurpose) -> Consent | None:
         return self.consents.get(purpose)
 
+    def consented_through(self, purpose: ConsentPurpose, request_id: RequestId) -> bool:
+        """Whether this request granted or renewed the consent for `purpose`."""
+        consent = self.consents.get(purpose)
+        return consent is not None and any(p.request_id == request_id for p in consent.proofs)
+
     def _record_consent(self, purpose: ConsentPurpose, proof: ConsentProof) -> None:
         consent = self.consents.get(purpose)
         if consent is None:

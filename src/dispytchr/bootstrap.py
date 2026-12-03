@@ -13,6 +13,7 @@ from dispytchr.adapters.outbound.email.templates import load_templates
 from dispytchr.adapters.outbound.in_memory.source_catalog import InMemorySourceCatalog
 from dispytchr.adapters.outbound.in_memory.sources_module import load_sources
 from dispytchr.adapters.outbound.postgres import SqlUnitOfWorkFactory, make_engine
+from dispytchr.adapters.outbound.slack.webhook_notifier import SlackWebhookNotifier
 from dispytchr.adapters.outbound.system import SystemClock, UuidV7Generator
 from dispytchr.adapters.outbound.telemetry.capture_observer import OtelCaptureObserver
 from dispytchr.adapters.outbound.telemetry.instrumented_action_dispatcher import (
@@ -24,12 +25,17 @@ from dispytchr.adapters.outbound.telemetry.instrumented_email_sender import (
 from dispytchr.adapters.outbound.telemetry.setup import Telemetry
 from dispytchr.application.ports.outbound.id_generator import IdGenerator
 from dispytchr.application.ports.outbound.source_catalog import SourceCatalog
+from dispytchr.application.services.action_router import ActionRouter
 from dispytchr.application.services.email_action_executor import EmailActionExecutor
+from dispytchr.application.services.notification_action_executor import (
+    NotificationActionExecutor,
+)
 from dispytchr.application.use_cases import UseCases
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from dispytchr.application.use_cases.export_newsletter_contacts import ExportNewsletterContacts
 from dispytchr.application.use_cases.run_pending_actions import RunPendingActions
-from dispytchr.settings import Settings
+from dispytchr.domain.errors import InvalidSource
+from dispytchr.settings import ENV_PREFIX, Settings
 
 _logger = logging.getLogger(__name__)
 
@@ -66,10 +72,13 @@ def bootstrap(settings: Settings | None = None) -> Application:
         password=settings.smtp.password,
     )
     email_sender = InstrumentedEmailSender(sender, telemetry.tracer_provider)
-    actions = EmailActionExecutor(
-        sender=email_sender,
-        templates=load_templates(Path(settings.templates_dir)),
-        sources=sources.all(),
+    actions = ActionRouter(
+        emails=EmailActionExecutor(
+            sender=email_sender,
+            templates=load_templates(Path(settings.templates_dir)),
+            sources=sources.all(),
+        ),
+        notifications=_notification_executor(settings, sources),
     )
     ids = UuidV7Generator()
     unit_of_work = SqlUnitOfWorkFactory(engine)
@@ -103,10 +112,20 @@ def bootstrap(settings: Settings | None = None) -> Application:
     )
 
 
+def _notification_executor(
+    settings: Settings, sources: SourceCatalog
+) -> NotificationActionExecutor:
+    url = settings.slack_webhook_url
+    try:
+        return NotificationActionExecutor(SlackWebhookNotifier(url) if url else None, sources.all())
+    except InvalidSource as error:
+        raise InvalidSource(f"{error}: set {ENV_PREFIX}SLACK_WEBHOOK_URL") from None
+
+
 def _log_start(settings: Settings, sources: SourceCatalog) -> None:
     """Say where emails go, so a missing email is not blamed on the wrong server.
 
-    Never logs an address, nor the SMTP username or password.
+    Never logs an address, the SMTP username or password, nor the webhook URL.
     """
     _logger.info(
         "application started",
@@ -115,5 +134,6 @@ def _log_start(settings: Settings, sources: SourceCatalog) -> None:
             "smtp_server": f"{settings.smtp.host}:{settings.smtp.port}",
             "smtp_security": settings.smtp.security,
             "telemetry_export": settings.telemetry_export,
+            "team_notification": bool(settings.slack_webhook_url),
         },
     )

@@ -7,6 +7,12 @@ from dispytchr.domain.errors import InvalidAction
 from dispytchr.domain.model.duplicates import duplicates
 
 
+def _require_name(name: str) -> None:
+    """Every action type needs a name: attempts and the queue refer to actions by name."""
+    if not name:
+        raise InvalidAction("action name must not be empty")
+
+
 @dataclass(frozen=True, slots=True)
 class EmailAction:
     """Send an email built from `template` and `parameters` to the contact of a request.
@@ -21,8 +27,7 @@ class EmailAction:
     parameters: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
-        if not self.name:
-            raise InvalidAction("action name must not be empty")
+        _require_name(self.name)
         if not self.template:
             raise InvalidAction(f"action {self.name}: template must not be empty")
         if self.cooldown <= timedelta(0):
@@ -30,7 +35,24 @@ class EmailAction:
         object.__setattr__(self, "parameters", MappingProxyType(dict(self.parameters)))
 
 
-type Action = EmailAction
+@dataclass(frozen=True, slots=True)
+class NotificationAction:
+    """Tell the team, in their chat channel, that a request was captured.
+
+    Every request is notified, a resubmission included: no cooldown.
+    """
+
+    name: str
+
+    def __post_init__(self) -> None:
+        _require_name(self.name)
+
+    @property
+    def cooldown(self) -> None:
+        return None
+
+
+type Action = EmailAction | NotificationAction
 
 
 @dataclass(frozen=True, slots=True)

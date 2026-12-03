@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 
 from dispytchr.domain.errors import DomainError, InvalidAction
-from dispytchr.domain.model.action import DispatchPolicy, EmailAction
+from dispytchr.domain.model.action import DispatchPolicy, EmailAction, NotificationAction
 
 ONE_HOUR = timedelta(hours=1)
 
@@ -79,3 +79,23 @@ def test_policy_finds_an_action_by_name() -> None:
 
     assert policy.action_named("second") == second
     assert policy.action_named("missing") is None
+
+
+def test_notification_action_has_no_cooldown() -> None:
+    assert NotificationAction("notify-team").cooldown is None
+
+
+def test_notification_action_needs_a_name() -> None:
+    with pytest.raises(InvalidAction):
+        NotificationAction("")
+
+
+def test_policy_rejects_a_name_shared_by_an_email_and_a_notification() -> None:
+    with pytest.raises(InvalidAction, match="send-welcome"):
+        DispatchPolicy((send_welcome(), NotificationAction("send-welcome")))
+
+
+def test_policy_mixes_email_and_notification_actions() -> None:
+    email, notification = send_welcome(), NotificationAction("notify-team")
+
+    assert DispatchPolicy((email, notification)).action_named("notify-team") == notification

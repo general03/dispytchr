@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from email import policy
 from ipaddress import IPv4Network, IPv6Network, ip_network
+from urllib.parse import urlsplit
 
 ENV_PREFIX = "DISPYTCHR_"
 SMTP_SECURITY_MODES = ("starttls", "ssl", "none")
@@ -112,6 +113,8 @@ class Settings:
     """Send traces, metrics and logs over OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT` is set)."""
     api_docs: bool = False
     """Serve the OpenAPI schema, Swagger UI and ReDoc (`DISPYTCHR_API_DOCS=true`)."""
+    slack_webhook_url: str = field(default="", repr=False)
+    """Where notification actions post (a secret: anyone with it can post); empty if unset."""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> Settings:
@@ -135,6 +138,7 @@ class Settings:
             trusted_proxies=cls._networks(_env(environ, "TRUSTED_PROXIES")),
             telemetry_export=cls._telemetry_export(environ),
             api_docs=cls._bool(environ, "API_DOCS"),
+            slack_webhook_url=cls._https_url(environ, "SLACK_WEBHOOK_URL"),
         )
 
     @staticmethod
@@ -162,6 +166,22 @@ class Settings:
         if raw == "true":
             return True
         raise RuntimeError(f"{ENV_PREFIX}{name} must be true or false, got {raw!r}")
+
+    @staticmethod
+    def _https_url(environ: Mapping[str, str], name: str) -> str:
+        """An `https` URL with a host, or empty if unset. Never repeated in the error: a secret."""
+        raw = _env(environ, name).strip()
+        if not raw:
+            return ""
+        try:
+            parts = urlsplit(raw)
+            # `port` raises ValueError for a port that is not a number or out of range.
+            valid = parts.scheme == "https" and bool(parts.hostname) and parts.port != 0
+        except ValueError:
+            valid = False
+        if not valid:
+            raise RuntimeError(f"{ENV_PREFIX}{name} must be an https URL")
+        return raw
 
     @staticmethod
     def _split(raw: str) -> tuple[str, ...]:

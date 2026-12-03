@@ -81,3 +81,29 @@ def test_proof_needs_a_wording_version() -> None:
 def test_consent_needs_a_proof() -> None:
     with pytest.raises(InvalidConsent, match="at least one proof"):
         Consent(purpose=ConsentPurpose.NEWSLETTER, proofs=[])
+
+
+def test_consented_through_the_request_that_granted_the_consent() -> None:
+    contact = new_contact()
+    contact.record_newsletter_consent(proof(1))
+
+    assert contact.consented_through(ConsentPurpose.NEWSLETTER, proof(1).request_id)
+
+
+def test_not_consented_through_a_request_that_gave_no_proof() -> None:
+    contact = new_contact()
+    contact.record_newsletter_consent(proof(1))
+
+    assert not contact.consented_through(ConsentPurpose.NEWSLETTER, proof(2).request_id)
+
+
+def test_consented_through_the_request_that_renewed_the_consent() -> None:
+    contact = new_contact()
+    contact.record_newsletter_consent(proof(1))
+    contact.record_newsletter_consent(proof(2, at=Timestamp(NOW.value + timedelta(days=1))))
+
+    assert contact.consented_through(ConsentPurpose.NEWSLETTER, proof(2).request_id)
+
+
+def test_not_consented_through_any_request_without_consent() -> None:
+    assert not new_contact().consented_through(ConsentPurpose.NEWSLETTER, proof(1).request_id)

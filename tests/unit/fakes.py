@@ -11,6 +11,7 @@ from uuid import UUID
 from dispytchr.application.ports.outbound.action_dispatcher import ActionFailed
 from dispytchr.application.ports.outbound.email_sender import EmailNotSent, OutgoingEmail
 from dispytchr.application.ports.outbound.storage import ContactAlreadyExists
+from dispytchr.application.ports.outbound.team_notifier import NotificationNotSent
 from dispytchr.domain.errors import UnknownSource
 from dispytchr.domain.model.action import Action, EmailAction
 from dispytchr.domain.model.action_attempt import ActionAttempt, AttemptOutcome
@@ -289,9 +290,11 @@ class FakeActionDispatcher:
     def __init__(self, failing: Iterable[str] = ()) -> None:
         self.failing = set(failing)
         self.runs: list[tuple[str, Email]] = []
+        self.requests: list[RequestId] = []
 
-    def run(self, action: Action, contact: Contact) -> None:
+    def run(self, action: Action, request: CustomerRequest, contact: Contact) -> None:
         self.runs.append((action.name, contact.email))
+        self.requests.append(request.id)
         if action.name in self.failing:
             raise ActionFailed("smtp connection refused")
 
@@ -305,6 +308,19 @@ class FakeEmailSender:
         if self.error is not None:
             raise EmailNotSent(self.error)
         self.sent.append(email)
+
+
+class FakeTeamNotifier:
+    """Records the posted texts; fails with `error` like the Slack adapter."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error = error
+        self.texts: list[str] = []
+
+    def notify(self, text: str) -> None:
+        if self.error is not None:
+            raise NotificationNotSent(self.error)
+        self.texts.append(text)
 
 
 class FakeCaptureObserver:
