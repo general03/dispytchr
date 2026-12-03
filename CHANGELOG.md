@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Team notification: a source can declare a `NotificationAction`, which posts
+  `New request on <source id> (newsletter: yes|no)` to a Slack channel through an incoming
+  webhook (`DISPYTCHR_SLACK_WEBHOOK_URL`) for every captured request. It runs in the
+  worker, is retried and recorded like an email action, and holds no personal data. The
+  application does not start when a source declares one and the webhook is not set.
 - Newsletter export: `dispytchr-export-newsletter` lists, as CSV (header `email`), the
   contacts with an active newsletter consent, for a newsletter platform that imports
   lists (such as Substack). `--since YYYY-MM-DD` or `--last-days N` keep the consents

@@ -4,7 +4,7 @@ from dispytchr.application.ports.outbound.action_dispatcher import ActionFailed
 from dispytchr.application.ports.outbound.email_sender import EmailNotSent, EmailSender
 from dispytchr.application.services.email_template import EmailTemplate
 from dispytchr.domain.errors import InvalidSource
-from dispytchr.domain.model.action import Action
+from dispytchr.domain.model.action import EmailAction
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.source import Source
 
@@ -24,11 +24,12 @@ class EmailActionExecutor:
     ) -> None:
         for source in sources:
             for action in source.dispatch_policy.actions:
-                self._check(source, action, templates)
+                if isinstance(action, EmailAction):
+                    self._check(source, action, templates)
         self._sender = sender
         self._templates = dict(templates)
 
-    def run(self, action: Action, contact: Contact) -> None:
+    def run(self, action: EmailAction, contact: Contact) -> None:
         email = self._templates[action.template].render(contact.email, action.parameters)
         try:
             self._sender.send(email)
@@ -36,7 +37,7 @@ class EmailActionExecutor:
             raise ActionFailed(str(error)) from error
 
     @staticmethod
-    def _check(source: Source, action: Action, templates: Mapping[str, EmailTemplate]) -> None:
+    def _check(source: Source, action: EmailAction, templates: Mapping[str, EmailTemplate]) -> None:
         where = f"source {source.id}, action {action.name}"
         template = templates.get(action.template)
         if template is None:

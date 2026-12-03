@@ -156,6 +156,23 @@ SOURCES = (
 )
 """
 
+NOTIFYING_SOURCES = """
+from dispytchr.domain.model.action import NotificationAction
+from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.source import Source, SourceKind
+
+SOURCES = (
+    Source(
+        id=SourceId("my-form"),
+        kind=SourceKind.PUBLIC,
+        allowed_origins=("https://my.example",),
+        consent_wording_version="v1",
+        actions=(NotificationAction("notify-team"),),
+    ),
+)
+"""
+WEBHOOK_URL = "https://hooks.slack.example/services/T000/B000/secret-token"
+
 
 @pytest.fixture
 def own_config(tmp_path: Path) -> Iterator[Path]:
@@ -164,6 +181,7 @@ def own_config(tmp_path: Path) -> Iterator[Path]:
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "sources.py").write_text(OWN_SOURCES, encoding="utf-8")
+    (package / "notifying_sources.py").write_text(NOTIFYING_SOURCES, encoding="utf-8")
     templates = tmp_path / "templates"
     templates.mkdir()
     (templates / "hello.txt").write_text("Subject: Hi $name\n\nHello $name\n", encoding="utf-8")
@@ -198,3 +216,32 @@ def test_own_sources_without_their_templates_stop_the_application(own_config: Pa
 
     with pytest.raises(InvalidSource, match=r"my-form.*send-hello.*'hello'"):
         bootstrap(settings)
+
+
+def notifying_settings(own_config: Path, webhook_url: str = "") -> Settings:
+    return Settings(
+        database_url=DATABASE_URL,
+        smtp=SMTP,
+        sources_module="my_config.notifying_sources",
+        templates_dir=str(own_config),
+        slack_webhook_url=webhook_url,
+    )
+
+
+def test_notification_action_without_webhook_stops_the_application(own_config: Path) -> None:
+    with pytest.raises(
+        InvalidSource, match=r"my-form, action notify-team: .*DISPYTCHR_SLACK_WEBHOOK_URL"
+    ):
+        bootstrap(notifying_settings(own_config))
+
+
+def test_notification_action_with_webhook_starts_and_logs_no_url(
+    own_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bootstrap(notifying_settings(own_config, WEBHOOK_URL))
+
+    [line] = [
+        line for line in capsys.readouterr().err.splitlines() if "application started" in line
+    ]
+    assert "team_notification=True" in line
+    assert "secret-token" not in line

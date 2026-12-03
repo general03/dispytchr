@@ -231,3 +231,35 @@ def test_api_docs_flag(raw: str, expected: bool) -> None:
 def test_invalid_api_docs_flag_is_rejected_and_named(raw: str) -> None:
     with pytest.raises(RuntimeError, match="DISPYTCHR_API_DOCS"):
         Settings.from_env({**REQUIRED, "DISPYTCHR_API_DOCS": raw})
+
+
+def test_slack_webhook_url_is_empty_when_unset() -> None:
+    assert Settings.from_env(REQUIRED).slack_webhook_url == ""
+
+
+def test_slack_webhook_url_from_environment_is_not_in_repr() -> None:
+    url = "https://hooks.slack.com/services/T000/B000/secret-token"
+
+    settings = Settings.from_env({**REQUIRED, "DISPYTCHR_SLACK_WEBHOOK_URL": url})
+
+    assert settings.slack_webhook_url == url
+    assert "secret-token" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "http://hooks.slack.com/services/secret-token",
+        "https:///services/secret-token",
+        "hooks.slack.com/services/secret-token",
+        "https://[secret-token/x",
+        "https://hooks.slack.com:abc/services/secret-token",
+        "https://hooks.slack.com:0/services/secret-token",
+    ],
+)
+def test_invalid_slack_webhook_url_is_rejected_without_its_value(raw: str) -> None:
+    with pytest.raises(RuntimeError) as raised:
+        Settings.from_env({**REQUIRED, "DISPYTCHR_SLACK_WEBHOOK_URL": raw})
+
+    assert str(raised.value) == "DISPYTCHR_SLACK_WEBHOOK_URL must be an https URL"
+    assert raised.value.__context__ is None

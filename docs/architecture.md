@@ -66,7 +66,7 @@ it uses the network.
 | Who starts the call | the outside world | the application |
 | Role | **trigger** a use case | **provide** something a use case needs |
 | Link to the port | **calls** an inbound port | **implements** an outbound port |
-| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator`, `OtelCaptureObserver` |
+| In dispytchr | the HTTP router | PostgreSQL, `InMemorySourceCatalog`, `SmtpEmailSender`, `SlackWebhookNotifier`, `SystemClock`, `UuidV7Generator`, `OtelCaptureObserver` |
 
 `UuidV7Generator` is outbound because the use case asks for an id
 (`self._ids.new_id()`): the application has a need, declares it as the `IdGenerator`
@@ -84,8 +84,10 @@ Something has to choose which implementation is plugged into each port. That is 
 of the **composition root**, which sits outside the hexagon:
 
 - `bootstrap.py` instantiates the concrete adapters (`InMemorySourceCatalog`,
-  `SqlUnitOfWorkFactory`, `SmtpEmailSender`, `SystemClock`, `UuidV7Generator`), loads the
-  email templates and the sources, builds the `EmailActionExecutor` and injects them into
+  `SqlUnitOfWorkFactory`, `SmtpEmailSender`, `SlackWebhookNotifier` when
+  `DISPYTCHR_SLACK_WEBHOOK_URL` is set, `SystemClock`, `UuidV7Generator`), loads the
+  email templates and the sources, builds the `EmailActionExecutor`, the
+  `NotificationActionExecutor` and the `ActionRouter` over them, and injects them into
   the use cases. It also builds the `Telemetry`, wraps the action dispatcher and the email
   sender in their instrumented decorators, and returns the tracer and meter providers.
   `asgi.py` builds the FastAPI app from it and instruments it; `worker.py` hands the
@@ -129,10 +131,10 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `ContactId`, `RequestId`, `ConsentId` | value objects | Wrap a UUID (v7, from the `IdGenerator` port). |
 | `SourceId` | value object | Lowercase letters, digits and hyphens. |
 | `Timestamp` | value object | Wraps a timezone-aware `datetime` (raises `InvalidTimestamp` otherwise); ordered, compared by instant. Every moment of the model (`first_seen_at`, `granted_at`, `received_at`) and `Clock.now()` use it. |
-| `Contact` | aggregate | One per normalized email. Owns its consents: at most one active `Consent` per purpose, each holding the `ConsentProof`s (timestamp, source, request, wording version) that granted or renewed it. Unticking the box never withdraws a consent. |
+| `Contact` | aggregate | One per normalized email. Owns its consents: at most one active `Consent` per purpose, each holding the `ConsentProof`s (timestamp, source, request, wording version) that granted or renewed it. Unticking the box never withdraws a consent. `consented_through(purpose, request_id)` says whether a given request granted or renewed it. |
 | `CustomerRequest` | aggregate | One per submission, immutable: source, reception time, contact, submitted payload (honeypot excluded). |
 | `Source`, `RateLimit` | value objects | Kind (`public`), allowed origins, consent wording version, rate limit, actions. Validated on construction (`InvalidSource`). |
-| `EmailAction` (the only `Action` so far) | value object | Name, template, parameters (e.g. `link_url`) and cooldown. Raises `InvalidAction`. |
+| `EmailAction`, `NotificationAction` (`Action` is either) | value objects | `EmailAction`: name, template, parameters (e.g. `link_url`) and cooldown. `NotificationAction`: name only, no cooldown (`cooldown` is `None`). Raise `InvalidAction`. |
 | `DeclaredSources` | value object | All the served sources, checked as a whole: unique identifiers, and action names unique across sources (the cooldown looks attempts up by action name). Used by every `SourceCatalog`, fakes included. |
 | `DispatchPolicy` | value object | `Source.dispatch_policy`: the source's actions, in the order they run; names are unique within a source. |
 | `ActionAttempt`, `AttemptOutcome` | value objects | The final outcome of an action for a request: `succeeded`, `failed` (with an error summary, after the last try) or `skipped`. Holds no address and no message body. `is_within_cooldown(cooldown, now)` is the cooldown rule: only a success starts a cooldown. |
@@ -147,7 +149,8 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `ExportNewsletterContactsPort` (`ExportPeriod`, optional `send_to: Email` → `ExportFile`) | inbound | `ExportNewsletterContacts` use case |
 | `SourceCatalog` | outbound | `adapters/outbound/in_memory.InMemorySourceCatalog` (built from the `SOURCES` of `DISPYTCHR_SOURCES_MODULE`, loaded by `load_sources`, plus `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`) |
 | `UnitOfWork` (`contacts: ContactRepository`, `requests: CustomerRequestRepository`, `attempts: ActionAttemptRepository`, `pending_actions: PendingActionRepository`, `commit()`) and `UnitOfWorkFactory` | outbound | `adapters/outbound/postgres.SqlUnitOfWork` / `SqlUnitOfWorkFactory` |
-| `ActionDispatcher` (raises `ActionFailed`) | outbound | `application/services.EmailActionExecutor` |
+| `ActionDispatcher` (`run(action, request, contact)`, raises `ActionFailed`) | outbound | `application/services.ActionRouter` |
+| `TeamNotifier` (`notify(text)`, raises `NotificationNotSent`) | outbound | `adapters/outbound/slack.SlackWebhookNotifier` |
 | `EmailSender` (`OutgoingEmail` with optional `attachments`, raises `EmailNotSent`) | outbound | `adapters/outbound/email.SmtpEmailSender` |
 | `Clock` | outbound | `adapters/outbound/system.SystemClock` |
 | `IdGenerator` | outbound | `adapters/outbound/system.UuidV7Generator` |
@@ -160,12 +163,14 @@ factory and build one unit of work per execution.
 ## Application services
 
 `application/services/` holds the logic that a use case needs but that is neither a
-business rule (domain) nor a technology (adapter). Today it is how an email action becomes
-an email:
+business rule (domain) nor a technology (adapter). Today it is how an action becomes an
+email or a team notification:
 
 | Service | Role |
 |---------|------|
-| `EmailActionExecutor` | Implements the `ActionDispatcher` port on top of the `EmailSender` port: finds the action's template, fills it with the action's parameters, addresses it to the contact and hands the `OutgoingEmail` to the sender. It checks every declared action when built (known template, every placeholder given), so a broken declaration stops the start-up instead of failing on a visitor's request. |
+| `ActionRouter` | Implements the `ActionDispatcher` port: hands each action to the executor of its type (`match`, checked exhaustive by mypy). |
+| `NotificationActionExecutor` | Runs a `NotificationAction` on top of the `TeamNotifier` port: `New request on <source id> (newsletter: yes\|no)`, never the contact's address. Built without a notifier (no webhook configured), it stops the start-up if a source declares a notification action. |
+| `EmailActionExecutor` | Runs an `EmailAction` on top of the `EmailSender` port: finds the action's template, fills it with the action's parameters, addresses it to the contact and hands the `OutgoingEmail` to the sender. It checks every declared action when built (known template, every placeholder given), so a broken declaration stops the start-up instead of failing on a visitor's request. |
 | `EmailTemplate` | Subject and bodies of an email with `$name` placeholders. Escapes the values in the HTML body only. |
 | `NewsletterExportFile` | Builds the CSV of the newsletter export (header `email`, one address per line, stdlib `csv`) and its dated filename. Leaves out the addresses a spreadsheet would read as a formula (starting with `=`, `+` or `-`). |
 
@@ -222,8 +227,8 @@ RunPendingActions.run_next()
   ├─ with unit_of_work(): claim_due(now, LEASE); commit   one action, leased for 5 minutes
   ├─ load its request and contact; find the action in the source's declaration
   │     no longer declared → ActionAttempt.failed("action no longer declared")
-  ├─ last success within the cooldown → ActionAttempt.skipped
-  └─ ActionDispatcher.run(action, contact)                outside any transaction
+  ├─ last success within the cooldown → ActionAttempt.skipped   (actions with a cooldown only)
+  └─ ActionDispatcher.run(action, request, contact)       outside any transaction
         ActionFailed → pending.record_failure(...)
              retry left → reschedule (lease freed), observer.action_try_failed
              last try   → ActionAttempt.failed(summary)
@@ -240,6 +245,12 @@ delivered. Without a worker, requests are stored but no action runs.
 An unexpected error in the worker (database down, a bug) is logged like in the HTTP
 adapter, with its type and frames but never its message (`adapters/inbound/error_log.py`),
 and the worker carries on after its poll interval.
+
+`NotificationActionExecutor` posts one line through `TeamNotifier`; `SlackWebhookNotifier`
+sends it to a Slack incoming webhook (stdlib `urllib`, 10-second timeout) and turns a
+refusal, a timeout or a connection error into `NotificationNotSent` (`notification
+refused: http 404`, `notification timeout`, `notification unreachable`), never with the
+webhook URL, which is a secret.
 
 `EmailActionExecutor` renders the action's template (`string.Template`, values
 HTML-escaped in the HTML part) and calls `EmailSender`; it turns `EmailNotSent` into
@@ -377,9 +388,12 @@ dispytchr-worker
    ├ SQL statements                              spans from the engine's EngineTracer
    ├ skipped → observer.action_attempted(source, attempt)
    └ run     → InstrumentedActionDispatcher.run   "action <name>" span + duration
-                 └ EmailActionExecutor.run
-                     └ InstrumentedEmailSender.send  "email send" span
-                         └ SmtpEmailSender.send
+                 └ ActionRouter.run
+                     ├ EmailActionExecutor.run
+                     │   └ InstrumentedEmailSender.send  "email send" span
+                     │       └ SmtpEmailSender.send
+                     └ NotificationActionExecutor.run
+                         └ SlackWebhookNotifier.notify   (no span of its own)
                failed, retry left → observer.action_try_failed(source, pending)  warning log
                finished           → observer.action_attempted(source, attempt)
 

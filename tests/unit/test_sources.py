@@ -3,6 +3,7 @@ from datetime import timedelta
 from dispytchr.adapters.outbound.email.templates import EXAMPLE_TEMPLATES_DIR, load_templates
 from dispytchr.adapters.outbound.in_memory.source_catalog import InMemorySourceCatalog
 from dispytchr.application.services.email_action_executor import EmailActionExecutor
+from dispytchr.domain.model.action import EmailAction
 from dispytchr.domain.model.source import SourceKind
 from dispytchr.sources import SOURCES
 from tests.unit.fakes import FakeEmailSender
@@ -36,6 +37,7 @@ def test_every_declared_action_has_its_template_and_parameters() -> None:
 def test_example_source_sends_a_welcome_email_once_per_hour_at_most() -> None:
     [action] = InMemorySourceCatalog(SOURCES).get("example-signup").dispatch_policy.actions
 
+    assert isinstance(action, EmailAction)
     assert (action.name, action.template) == ("send-welcome", "welcome")
     assert action.cooldown == timedelta(hours=1)
     assert action.parameters["link_url"].startswith("https://")

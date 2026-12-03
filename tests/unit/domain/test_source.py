@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 
 from dispytchr.domain.errors import DomainError, InvalidSource, UnknownSource
-from dispytchr.domain.model.action import DispatchPolicy, EmailAction
+from dispytchr.domain.model.action import DispatchPolicy, EmailAction, NotificationAction
 from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.source import (
     DEFAULT_RATE_LIMIT,
@@ -115,6 +115,14 @@ def test_action_name_shared_by_two_sources_is_rejected_and_named() -> None:
     event = source(id=SourceId("event-2026"), actions=(email_action("send-welcome"),))
 
     with pytest.raises(InvalidSource, match="several sources: send-welcome"):
+        DeclaredSources((signup, event))
+
+
+def test_notification_name_shared_by_two_sources_is_rejected_and_named() -> None:
+    signup = source(actions=(NotificationAction("notify-team"),))
+    event = source(id=SourceId("event-2026"), actions=(NotificationAction("notify-team"),))
+
+    with pytest.raises(InvalidSource, match="several sources: notify-team"):
         DeclaredSources((signup, event))
 
 

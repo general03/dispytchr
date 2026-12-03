@@ -3,12 +3,12 @@ from uuid import UUID
 
 import pytest
 
-from dispytchr.application.ports.outbound.action_dispatcher import ActionDispatcher, ActionFailed
+from dispytchr.application.ports.outbound.action_dispatcher import ActionFailed
 from dispytchr.application.ports.outbound.email_sender import OutgoingEmail
 from dispytchr.application.services.email_action_executor import EmailActionExecutor
 from dispytchr.application.services.email_template import EmailTemplate
 from dispytchr.domain.errors import InvalidSource
-from dispytchr.domain.model.action import EmailAction
+from dispytchr.domain.model.action import EmailAction, NotificationAction
 from dispytchr.domain.model.contact import Contact
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId
@@ -32,12 +32,6 @@ ALICE = Contact.new(
 def executor(sender: FakeEmailSender) -> EmailActionExecutor:
     source = example_source(actions=(welcome_action(),))
     return EmailActionExecutor(sender=sender, templates=TEMPLATES, sources=[source])
-
-
-def test_executor_is_an_action_dispatcher() -> None:
-    dispatcher: ActionDispatcher = executor(FakeEmailSender())
-
-    assert dispatcher
 
 
 def test_renders_the_template_and_sends_it_to_the_contact() -> None:
@@ -97,3 +91,9 @@ def test_missing_parameter_is_rejected_and_named() -> None:
 
 def test_source_without_action_needs_no_template() -> None:
     assert EmailActionExecutor(sender=FakeEmailSender(), templates={}, sources=[example_source()])
+
+
+def test_notification_action_needs_no_template() -> None:
+    source = example_source(actions=(NotificationAction("notify-team"),))
+
+    assert EmailActionExecutor(sender=FakeEmailSender(), templates={}, sources=[source])
