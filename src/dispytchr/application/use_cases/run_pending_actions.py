@@ -9,6 +9,7 @@ from dispytchr.domain.errors import UnknownSource
 from dispytchr.domain.model.action import Action
 from dispytchr.domain.model.action_attempt import ActionAttempt
 from dispytchr.domain.model.contact import Contact
+from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.pending_action import PendingAction
 from dispytchr.domain.model.timestamp import Timestamp
@@ -71,7 +72,7 @@ class RunPendingActions:
                 ActionAttempt.skipped(pending.request_id, action.name, now),
             )
         else:
-            self._try(request.source_id, pending, action, contact)
+            self._try(request, pending, action, contact)
 
     def _declared_action(self, source_id: SourceId, action_name: str) -> Action | None:
         try:
@@ -81,20 +82,22 @@ class RunPendingActions:
         return source.dispatch_policy.action_named(action_name)
 
     def _is_within_cooldown(self, action: Action, contact: Contact, now: Timestamp) -> bool:
+        if action.cooldown is None:
+            return False
         with self._unit_of_work() as uow:
             last_success = uow.attempts.last_success(contact.id, action.name)
         return last_success is not None and last_success.is_within_cooldown(action.cooldown, now)
 
     def _try(
-        self, source_id: SourceId, pending: PendingAction, action: Action, contact: Contact
+        self, request: CustomerRequest, pending: PendingAction, action: Action, contact: Contact
     ) -> None:
         try:
-            self._actions.run(action, contact)
+            self._actions.run(action, request, contact)
         except ActionFailed as error:
-            self._fail(source_id, pending, str(error))
+            self._fail(request.source_id, pending, str(error))
             return
         self._finish(
-            source_id,
+            request.source_id,
             pending,
             ActionAttempt.succeeded(pending.request_id, action.name, self._clock.now()),
         )
