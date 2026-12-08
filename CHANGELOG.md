@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Server sources: a source of kind `server` is called from an application's backend,
+  which sends `Authorization: Bearer <key>` instead of an `Origin`. The source declares
+  only the key's SHA-256 (`key_sha256`). A missing or wrong key gets the new status `401`;
+  `public` sources are unchanged.
 - Team notification: a source can declare a `NotificationAction`, which posts
   `New request on <source id> (newsletter: yes|no)` to a Slack channel through an incoming
   webhook (`DISPYTCHR_SLACK_WEBHOOK_URL`) for every captured request. It runs in the
@@ -79,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Community files: README, CONTRIBUTING, CODE_OF_CONDUCT, issue and PR templates.
 
 ### Changed
+
+- `Source` fields are passed by name only (`Source(id=..., kind=...)`), and
+  `allowed_origins` is now optional (required for `public` sources only). A sources
+  module that passed them by position must name them.
 
 - An unhandled error still answers a plain `500 Internal Server Error`, and is now logged
   with its exception type and stack frames, never its message.

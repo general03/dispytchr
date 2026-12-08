@@ -6,6 +6,8 @@ Configuration as code: checked by mypy, validated by the value objects when the 
 is imported, then by `DeclaredSources` (duplicate ids, shared action names) and
 `EmailActionExecutor` (templates and their parameters) when the application starts.
 Environment-specific origins come from `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`, not from here.
+A source called from a backend instead of a page is of kind `server` and declares the
+SHA-256 of its key (`key_sha256`) instead of origins; see the README.
 When the wording of a consent checkbox changes, bump its `consent_wording_version`.
 """
 
@@ -31,4 +33,11 @@ SOURCES: tuple[Source, ...] = (
             ),
         ),
     ),
+    Source(
+        id=SourceId("my-app"),
+        kind=SourceKind.SERVER,
+        key_sha256="xxxx",
+        consent_wording_version="v1",
+        rate_limit=RateLimit(max_requests=100, window_seconds=600),
+    )
 )

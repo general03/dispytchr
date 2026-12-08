@@ -1,6 +1,7 @@
 """In-memory fakes of the outbound ports, shared by unit and HTTP integration tests."""
 
 import copy
+import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,11 +21,18 @@ from dispytchr.domain.model.customer_request import CustomerRequest
 from dispytchr.domain.model.email import Email
 from dispytchr.domain.model.identifiers import ContactId, RequestId, SourceId
 from dispytchr.domain.model.pending_action import PendingAction
-from dispytchr.domain.model.source import DeclaredSources, RateLimit, Source, SourceKind
+from dispytchr.domain.model.source import (
+    DEFAULT_RATE_LIMIT,
+    DeclaredSources,
+    RateLimit,
+    Source,
+    SourceKind,
+)
 from dispytchr.domain.model.timestamp import Timestamp
 
 EXAMPLE_ORIGIN = "https://www.example.org"
 LINK_URL = "https://files.example/guide.pdf"
+SERVER_KEY = "s3cret-example-key"
 
 
 def welcome_action(name: str = "send-welcome") -> EmailAction:
@@ -43,7 +51,17 @@ def example_source(rate_limit: RateLimit | None = None, actions: tuple[Action, .
         allowed_origins=(EXAMPLE_ORIGIN,),
         consent_wording_version="2026-11-v1",
         actions=actions,
-        **({"rate_limit": rate_limit} if rate_limit else {}),
+        rate_limit=rate_limit or DEFAULT_RATE_LIMIT,
+    )
+
+
+def example_server_source(rate_limit: RateLimit | None = None) -> Source:
+    return Source(
+        id=SourceId("example-backend"),
+        kind=SourceKind.SERVER,
+        key_sha256=hashlib.sha256(SERVER_KEY.encode()).hexdigest(),
+        consent_wording_version="2026-12-v1",
+        rate_limit=rate_limit or DEFAULT_RATE_LIMIT,
     )
 
 

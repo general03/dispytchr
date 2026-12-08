@@ -102,7 +102,7 @@ DISPYTCHR_TEMPLATES_DIR=/path/to/my_config/templates
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `DISPYTCHR_DATABASE_URL` | *(required)* | PostgreSQL database, e.g. `postgresql+psycopg://dispytchr:dispytchr@localhost:5432/dispytchr` (also used by `alembic`; the `Makefile` sets this local value) |
-| `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` | *(none)* | Comma-separated origins added to every public source, e.g. `http://localhost:8080` in development |
+| `DISPYTCHR_EXTRA_ALLOWED_ORIGINS` | *(none)* | Comma-separated origins added to every `public` source, e.g. `http://localhost:8080` in development |
 | `DISPYTCHR_API_DOCS` | `false` | `true` serves `/openapi.json`, `/docs` and `/redoc` (`make dev` and `make local` turn it on); keep it off in production |
 | `DISPYTCHR_TRUSTED_PROXIES` | *(none)* | Comma-separated IPs or CIDR networks allowed to set `X-Forwarded-For` (the reverse proxy) |
 | `DISPYTCHR_SMTP_HOST` | *(required)* | SMTP server used by email actions (`make dev` uses the local Mailpit) |
@@ -159,6 +159,37 @@ a source means a restart. When the wording of a consent checkbox changes, bump t
 source's `consent_wording_version`.
 
 The rate limiter is in memory: run a **single worker** process.
+
+### Sources called from a backend
+
+A `public` source is called from a web page and checked by its `Origin`. When the
+request comes from your application's backend instead (for example a signed-in user who
+turns on the newsletter in their settings), declare a `server` source: the backend proves
+itself with a secret key, and the sources module holds only the key's SHA-256, so it can
+be committed.
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # the key: give it to the backend only
+printf %s "$KEY" | sha256sum                                    # its hash: put it in the source
+```
+
+```python
+Source(
+    id=SourceId("my-app"),
+    kind=SourceKind.SERVER,
+    key_sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    consent_wording_version="v1",
+    rate_limit=RateLimit(max_requests=100, window_seconds=600),
+)
+```
+
+The backend sends `Authorization: Bearer <key>` with the usual body, and no `Origin`. A
+`server` source has no allowed origins and ignores `DISPYTCHR_EXTRA_ALLOWED_ORIGINS`, so
+no browser can call it. All its requests come from the backend's address, so its rate
+limit counts them together: set one that fits the backend's traffic. The backend must
+send `newsletter_consent: true` only when its user ticked an opt-in box, and the
+source's `consent_wording_version` names the wording of that box. To change the key,
+put the new hash in the source and restart.
 
 ### Notifying your team on Slack
 
@@ -265,7 +296,8 @@ Content-Type: application/json
 | Status | Body | When |
 |--------|------|------|
 | `201` | `{"request_id": "<uuid>"}` | captured, its actions queued (also returned when the honeypot is filled, without storing anything) |
-| `403` | `{"detail": ...}` | `Origin` missing or not allowed for the source |
+| `401` | `{"detail": ...}` + `WWW-Authenticate: Bearer` | `server` source: `Authorization: Bearer <key>` missing or wrong |
+| `403` | `{"detail": ...}` | `public` source: `Origin` missing or not allowed |
 | `404` | `{"detail": ...}` | unknown source |
 | `413` | `{"detail": ...}` | body larger than 4 KiB |
 | `422` | `{"detail": ...}` | invalid body or email address |

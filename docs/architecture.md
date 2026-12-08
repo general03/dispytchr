@@ -133,7 +133,7 @@ one. `tests/architecture/test_dependency_rule.py` fails on each of them.
 | `Timestamp` | value object | Wraps a timezone-aware `datetime` (raises `InvalidTimestamp` otherwise); ordered, compared by instant. Every moment of the model (`first_seen_at`, `granted_at`, `received_at`) and `Clock.now()` use it. |
 | `Contact` | aggregate | One per normalized email. Owns its consents: at most one active `Consent` per purpose, each holding the `ConsentProof`s (timestamp, source, request, wording version) that granted or renewed it. Unticking the box never withdraws a consent. `consented_through(purpose, request_id)` says whether a given request granted or renewed it. |
 | `CustomerRequest` | aggregate | One per submission, immutable: source, reception time, contact, submitted payload (honeypot excluded). |
-| `Source`, `RateLimit` | value objects | Kind (`public`), allowed origins, consent wording version, rate limit, actions. Validated on construction (`InvalidSource`). |
+| `Source`, `RateLimit` | value objects | Kind (`public`: allowed origins; `server`: SHA-256 of its key, checked by `accepts_key`), consent wording version, rate limit, actions. Validated on construction (`InvalidSource`). |
 | `EmailAction`, `NotificationAction` (`Action` is either) | value objects | `EmailAction`: name, template, parameters (e.g. `link_url`) and cooldown. `NotificationAction`: name only, no cooldown (`cooldown` is `None`). Raise `InvalidAction`. |
 | `DeclaredSources` | value object | All the served sources, checked as a whole: unique identifiers, and action names unique across sources (the cooldown looks attempts up by action name). Used by every `SourceCatalog`, fakes included. |
 | `DispatchPolicy` | value object | `Source.dispatch_policy`: the source's actions, in the order they run; names are unique within a source. |
@@ -265,8 +265,10 @@ once each attempt is committed, the worker calls `CaptureObserver.action_attempt
 `action_try_failed` after each failed try that will be retried (see
 [Observability](#observability)). Nothing is reported when storage fails.
 
-HTTP protections (origin, CORS, rate limit, honeypot, body size) are concerns of the
-inbound adapter, not business rules. The rate limiter is in memory, so the API runs as a
+HTTP protections (origin or key, CORS, rate limit, honeypot, body size) are concerns of
+the inbound adapter, not business rules. `get_protected_source` checks the caller by the
+source's kind: the `Origin` of a `public` source (403), the `Authorization: Bearer` key
+of a `server` source (401). Only `public` sources give origins to CORS. The rate limiter is in memory, so the API runs as a
 single worker. Client IPs never leave the HTTP adapter.
 
 ## Newsletter export flow

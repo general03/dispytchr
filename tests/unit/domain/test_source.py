@@ -1,3 +1,4 @@
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -14,6 +15,8 @@ from dispytchr.domain.model.source import (
 )
 
 ORIGIN = "https://www.example.org"
+KEY = "s3cret-example-key"
+KEY_SHA256 = hashlib.sha256(KEY.encode()).hexdigest()
 
 
 def source(**overrides: object) -> Source:
@@ -22,6 +25,16 @@ def source(**overrides: object) -> Source:
         "kind": SourceKind.PUBLIC,
         "allowed_origins": (ORIGIN,),
         "consent_wording_version": "2026-11-v1",
+    }
+    return Source(**(fields | overrides))  # type: ignore[arg-type]
+
+
+def server_source(**overrides: object) -> Source:
+    fields: dict[str, object] = {
+        "id": SourceId("example-backend"),
+        "kind": SourceKind.SERVER,
+        "key_sha256": KEY_SHA256,
+        "consent_wording_version": "2026-12-v1",
     }
     return Source(**(fields | overrides))  # type: ignore[arg-type]
 
@@ -131,3 +144,68 @@ def test_sources_with_distinct_action_names_are_accepted() -> None:
     event = source(id=SourceId("event-2026"), actions=(email_action("send-ticket"),))
 
     assert len(DeclaredSources((signup, event)).sources) == 2
+
+
+def test_server_source_needs_no_origin() -> None:
+    declared = server_source()
+
+    assert declared.allowed_origins == ()
+    assert not declared.allows_origin(ORIGIN)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        pytest.param({"key_sha256": ""}, "key_sha256", id="missing-hash"),
+        pytest.param({"key_sha256": "not-a-hash"}, "key_sha256", id="malformed-hash"),
+        pytest.param({"key_sha256": KEY_SHA256.upper()}, "key_sha256", id="uppercase-hash"),
+        pytest.param({"key_sha256": KEY_SHA256 + "0"}, "key_sha256", id="hash-too-long"),
+        pytest.param({"allowed_origins": (ORIGIN,)}, "no allowed origins", id="with-origins"),
+    ],
+)
+def test_invalid_server_source_is_rejected(overrides: dict[str, object], message: str) -> None:
+    with pytest.raises(InvalidSource, match=message) as error:
+        server_source(**overrides)
+
+    assert "example-backend" in str(error.value)
+    assert "not-a-hash" not in str(error.value)
+
+
+def test_public_source_with_a_key_hash_is_rejected() -> None:
+    with pytest.raises(InvalidSource, match="example-signup: a public source has no key"):
+        source(key_sha256=KEY_SHA256)
+
+
+def test_key_hash_is_not_in_repr() -> None:
+    assert KEY_SHA256 not in repr(server_source())
+
+
+def test_server_source_accepts_only_its_key() -> None:
+    declared = server_source()
+
+    assert declared.accepts_key(KEY)
+    assert not declared.accepts_key("wrong-key")
+    assert not declared.accepts_key("")
+    assert not declared.accepts_key(None)
+
+
+def test_public_source_never_accepts_a_key() -> None:
+    assert not source().accepts_key(KEY)
+
+
+def test_server_source_ignores_extra_origins() -> None:
+    declared = server_source()
+
+    assert declared.with_extra_origins(["http://localhost:8080"]) is declared
+
+
+def test_unknown_kind_is_rejected_and_named() -> None:
+    with pytest.raises(InvalidSource, match="example-signup: unknown kind 'private'"):
+        source(kind="private")
+
+
+def test_kind_written_as_a_plain_string_works() -> None:
+    declared = server_source(kind="server")
+
+    assert declared.accepts_key(KEY)
+    assert declared.with_extra_origins(["http://localhost:8080"]).allowed_origins == ()

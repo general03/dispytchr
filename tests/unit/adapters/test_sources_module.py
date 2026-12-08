@@ -8,6 +8,7 @@ from dispytchr.adapters.outbound.in_memory.sources_module import (
     InvalidSourcesModule,
     load_sources,
 )
+from dispytchr.domain.model.source import SourceKind
 
 ONE_SOURCE = """
 from dispytchr.domain.model.identifiers import SourceId
@@ -18,6 +19,21 @@ SOURCES = (
         id=SourceId("my-form"),
         kind=SourceKind.PUBLIC,
         allowed_origins=("https://my.example",),
+        consent_wording_version="v1",
+    ),
+)
+"""
+
+
+SERVER_SOURCE = f"""
+from dispytchr.domain.model.identifiers import SourceId
+from dispytchr.domain.model.source import Source, SourceKind
+
+SOURCES = (
+    Source(
+        id=SourceId("my-backend"),
+        kind=SourceKind.SERVER,
+        key_sha256="{"0" * 64}",
         consent_wording_version="v1",
     ),
 )
@@ -45,6 +61,12 @@ def test_own_module_is_loaded(importable: Path) -> None:
     (importable / "mine.py").write_text(ONE_SOURCE, encoding="utf-8")
 
     assert [s.id.value for s in load_sources("my_sources.mine")] == ["my-form"]
+
+
+def test_module_with_a_server_source_is_loaded(importable: Path) -> None:
+    (importable / "mine.py").write_text(SERVER_SOURCE, encoding="utf-8")
+
+    assert [s.kind for s in load_sources("my_sources.mine")] == [SourceKind.SERVER]
 
 
 @pytest.mark.parametrize(

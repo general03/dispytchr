@@ -15,11 +15,13 @@ from dispytchr.domain.model.identifiers import SourceId
 from dispytchr.domain.model.source import RateLimit
 from tests.unit.fakes import (
     EXAMPLE_ORIGIN,
+    SERVER_KEY,
     FakeActionDispatcher,
     FakeCaptureObserver,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
+    example_server_source,
     example_source,
     welcome_action,
 )
@@ -393,7 +395,7 @@ def test_openapi_documents_every_status(app: FastAPI) -> None:
     # Read from the app: the schema is built even when its route is not served.
     operation = app.openapi()["paths"][URL.replace("example-signup", "{source_id}")]["post"]
 
-    assert set(operation["responses"]) == {"201", "403", "404", "413", "422", "429"}
+    assert set(operation["responses"]) == {"201", "401", "403", "404", "413", "422", "429"}
 
     def schema(status: str) -> object:
         return operation["responses"][status]["content"]["application/json"]["schema"]
@@ -404,3 +406,111 @@ def test_openapi_documents_every_status(app: FastAPI) -> None:
     assert operation["requestBody"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SubmissionRequest"
     }
+
+
+# Server sources: key check
+
+
+SERVER_URL = "/sources/example-backend/requests"
+BEARER = {"Authorization": f"Bearer {SERVER_KEY}"}
+
+
+class TestServerSource:
+    @pytest.fixture
+    def sources(self) -> FakeSourceCatalog:
+        return FakeSourceCatalog([example_source(), example_server_source()])
+
+    def test_right_key_without_origin_is_captured(
+        self, client: TestClient, store: FakeStore
+    ) -> None:
+        response = client.post(
+            SERVER_URL,
+            json={"email": "alice@example.com", "newsletter_consent": True},
+            headers=BEARER,
+        )
+
+        assert response.status_code == 201
+        [request] = store.requests
+        assert request.source_id == SourceId("example-backend")
+        contact = store.contact_by_email("alice@example.com")
+        assert contact is not None
+        consent = contact.active_consent(ConsentPurpose.NEWSLETTER)
+        assert consent is not None
+        assert consent.proofs[0].request_id == request.id
+
+    def test_scheme_is_case_insensitive(self, client: TestClient) -> None:
+        response = client.post(
+            SERVER_URL, json=ALICE, headers={"Authorization": f"bearer {SERVER_KEY}"}
+        )
+
+        assert response.status_code == 201
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            pytest.param({}, id="missing"),
+            pytest.param({"Authorization": "Bearer wrong-key"}, id="wrong-key"),
+            pytest.param({"Authorization": "Bearer "}, id="empty-token"),
+            pytest.param({"Authorization": f"Basic {SERVER_KEY}"}, id="basic-scheme"),
+            pytest.param({"Authorization": SERVER_KEY}, id="no-scheme"),
+            pytest.param({"Origin": EXAMPLE_ORIGIN}, id="origin-only"),
+        ],
+    )
+    def test_refused_key(
+        self, client: TestClient, store: FakeStore, headers: dict[str, str]
+    ) -> None:
+        response = client.post(SERVER_URL, json=ALICE, headers=headers)
+
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert SERVER_KEY not in response.text
+        assert_nothing_stored(store)
+
+    def test_key_on_a_public_source_is_not_enough(
+        self, client: TestClient, store: FakeStore
+    ) -> None:
+        response = client.post(URL, json=ALICE, headers=BEARER)
+
+        assert response.status_code == 403
+        assert_nothing_stored(store)
+
+    def test_unknown_source_with_a_key(self, client: TestClient) -> None:
+        response = client.post("/sources/unknown/requests", json=ALICE, headers=BEARER)
+
+        assert response.status_code == 404
+
+    def test_server_source_adds_no_cors_origin(self, client: TestClient) -> None:
+        response = client.options(
+            SERVER_URL,
+            headers={"Origin": "https://backend.example", "Access-Control-Request-Method": "POST"},
+        )
+
+        assert "access-control-allow-origin" not in response.headers
+
+
+class TestServerSourceRateLimit:
+    @pytest.fixture
+    def sources(self) -> FakeSourceCatalog:
+        return FakeSourceCatalog(
+            [example_server_source(RateLimit(max_requests=2, window_seconds=60))]
+        )
+
+    def test_over_the_limit(self, client: TestClient, store: FakeStore) -> None:
+        codes = [
+            client.post(
+                SERVER_URL, json={"email": f"user{n}@example.com"}, headers=BEARER
+            ).status_code
+            for n in range(3)
+        ]
+
+        assert codes == [201, 201, 429]
+        assert len(store.requests) == 2
+
+    def test_wrong_keys_do_not_use_the_limit(self, client: TestClient) -> None:
+        wrong = {"Authorization": "Bearer wrong-key"}
+        refused = [client.post(SERVER_URL, json=ALICE, headers=wrong).status_code for _ in range(5)]
+
+        accepted = client.post(SERVER_URL, json=ALICE, headers=BEARER)
+
+        assert refused == [401] * 5
+        assert accepted.status_code == 201

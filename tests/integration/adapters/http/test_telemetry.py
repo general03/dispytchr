@@ -18,11 +18,13 @@ from dispytchr.application.use_cases.export_newsletter_contacts import ExportNew
 from dispytchr.domain.model.source import RateLimit
 from tests.unit.fakes import (
     EXAMPLE_ORIGIN,
+    SERVER_KEY,
     FakeEmailSender,
     FakeSourceCatalog,
     FakeStore,
     FixedClock,
     SequentialIds,
+    example_server_source,
     example_source,
     welcome_action,
 )
@@ -199,3 +201,31 @@ def test_instrument_app_asks_for_stable_http_conventions(
     instrument_app(app, memory.telemetry.tracer_provider, memory.telemetry.meter_provider)
 
     assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] == after
+
+
+class TestServerSourceKey:
+    @pytest.fixture
+    def sources(self) -> FakeSourceCatalog:
+        return FakeSourceCatalog([example_server_source()])
+
+    @pytest.mark.parametrize("key", [SERVER_KEY, "wrong-key"], ids=["accepted", "refused"])
+    def test_key_is_neither_traced_nor_logged(
+        self,
+        traced_client: TestClient,
+        memory: InMemoryTelemetry,
+        caplog: pytest.LogCaptureFixture,
+        key: str,
+    ) -> None:
+        with caplog.at_level(logging.DEBUG):
+            traced_client.post(
+                "/sources/example-backend/requests",
+                json=ALICE,
+                headers={"Authorization": f"Bearer {key}"},
+            )
+
+        assert memory.spans()
+        for span in memory.spans():
+            assert key not in str(span.attributes)
+            assert key not in str([event.attributes for event in span.events])
+        assert key not in caplog.text
+        assert key not in str([vars(record) for record in caplog.records])

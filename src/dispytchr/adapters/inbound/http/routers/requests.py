@@ -25,7 +25,8 @@ def _error(description: str) -> dict[str, Any]:
     status_code=HTTPStatus.CREATED,
     summary="Submit a customer request",
     responses={
-        HTTPStatus.FORBIDDEN: _error("Origin not allowed for this source"),
+        HTTPStatus.UNAUTHORIZED: _error("Missing or wrong key for a server source"),
+        HTTPStatus.FORBIDDEN: _error("Origin not allowed for a public source"),
         HTTPStatus.NOT_FOUND: _error("Unknown source"),
         HTTPStatus.REQUEST_ENTITY_TOO_LARGE: _error(
             f"Body larger than {MAX_SUBMISSION_BYTES // 1024} KiB"
