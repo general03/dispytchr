@@ -33,7 +33,7 @@ class ExportNewsletterContacts:
             contacts = uow.contacts.with_active_consent(
                 ConsentPurpose.NEWSLETTER, period.start(now)
             )
-        file = NewsletterExportFile.build([c.email for c in contacts], now.value.date())
+        file = NewsletterExportFile.build(contacts, now.value.date())
         if send_to is not None:
             self._send(file, period, send_to)
         return file

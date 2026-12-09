@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   webhook (`DISPYTCHR_SLACK_WEBHOOK_URL`) for every captured request. It runs in the
   worker, is retried and recorded like an email action, and holds no personal data. The
   application does not start when a source declares one and the webhook is not set.
-- Newsletter export: `dispytchr-export-newsletter` lists, as CSV (header `email`), the
-  contacts with an active newsletter consent, for a newsletter platform that imports
+- Newsletter export: `dispytchr-export-newsletter` lists, as CSV (header `email,source`),
+  the contacts with an active newsletter consent and the source that first granted it, for a newsletter platform that imports
   lists (such as Substack). `--since YYYY-MM-DD` or `--last-days N` keep the consents
   granted or renewed in that period; `--send-to ADDRESS` emails the file as an attachment
   instead of writing it to standard output, so a scheduled job can run it.

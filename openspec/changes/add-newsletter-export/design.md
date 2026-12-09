@@ -81,9 +81,14 @@ consents); a port returning bare emails (ties the repository to one use case). R
   None`, never both, `last_days >= 1`. `start(now) -> Timestamp | None` gives the start of
   `since_day` in UTC, or `now - last_days`. It also describes itself for the subject
   (`since 2026-12-01`, `last day`, `last 7 days`, `all consents`).
-- `NewsletterExportFile` (application service, stdlib `csv`): `build(emails, day) ->
-  ExportFile(filename, content, count)`, with the header `email` and the filename
-  `newsletter-export-YYYY-MM-DD.csv`.
+- `NewsletterExportFile` (application service, stdlib `csv`): `build(contacts, day) ->
+  ExportFile(filename, content, count)`, with the header `email,source` and the filename
+  `newsletter-export-YYYY-MM-DD.csv`. The email column comes first, as list imports
+  expect. The source is `Consent.granted_from`, the source of the first proof, like
+  `Consent.granted_at` is its time: one value per contact, and the order of the file
+  already follows the first proof. A renewal from another source does not change it. The
+  source id needs no formula check: it comes from the operator's sources module, not from
+  a visitor.
 - `ExportNewsletterContacts.execute(period, send_to: Email | None = None) -> ExportFile`
   (inbound port `ExportNewsletterContactsPort`, on `UseCases`): opens a unit of work,
   reads `with_active_consent(NEWSLETTER, period.start(clock.now()))`, builds the file and

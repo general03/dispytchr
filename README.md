@@ -321,7 +321,9 @@ an address is known.
 
 Some newsletter platforms (Substack, for one) have no API to add a subscriber, but import
 a CSV list. `dispytchr-export-newsletter` lists the contacts with an active newsletter
-consent, one address per line after the header `email`, ordered by their first consent.
+consent, one per line after the header `email,source`, ordered by their first consent:
+the address, then the id of the source that first granted the consent (a renewal from
+another source does not change it).
 An address starting with `=`, `+` or `-` is left out: a spreadsheet would read it as a
 formula. It reads only: nothing is stored or changed.
 

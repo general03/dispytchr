@@ -13,8 +13,10 @@ database access: by email, from a command that a scheduler can run.
 
 ## What Changes
 
-- New command `dispytchr-export-newsletter` that lists, as CSV, the email address of every
-  contact with an active newsletter consent: one column, `email`, with a header line.
+- New command `dispytchr-export-newsletter` that lists, as CSV, every contact with an
+  active newsletter consent: two columns, `email` and `source` (the source of the request
+  that first granted the consent), with a header line. The source tells the operator
+  where each subscriber came from (a form, a backend…).
 - It writes the CSV on standard output, or with `--send-to ADDRESS` sends it as an
   attachment of an email to that address, through the SMTP server dispytchr already uses.
 - Period: `--since YYYY-MM-DD` (consent granted or renewed on or after that day, UTC) or
@@ -48,7 +50,9 @@ unchanged.
   content); existing emails are unchanged.
 - **New dependencies**: none (stdlib `csv`, `argparse`, `email`).
 - **GDPR**: the export holds the email addresses of contacts who gave newsletter consent,
-  the purpose of that consent, and only their address. Sent by email, the file crosses the
+  the purpose of that consent, and only their address and the identifier of the source
+  that first collected the consent (no new personal data: it is already stored with the
+  consent proof). Sent by email, the file crosses the
   operator's SMTP server and stays in the recipient's mailbox: the operator sends it only
   to themselves, deletes it after the import, and names the newsletter platform in the
   privacy notice and the consent wording (bumping `consent_wording_version` if the wording
@@ -57,7 +61,8 @@ unchanged.
 - **Operations**: run it by hand, or from a scheduler next to dispytchr (for example a
   weekly job with `--last-days 7 --send-to ...`). The deployment of that job lives outside
   this repository. Unsubscribing happens in the newsletter platform and is not synced back.
-- **Out of scope**: pushing to Substack or another platform, other columns, withdrawing
+- **Out of scope**: pushing to Substack or another platform, other columns (every source
+  of a renewed consent, the wording version…), withdrawing
   consent, an HTTP endpoint for the export, remembering the date of the last export,
   other ways to deliver the file (object storage…).
 - **Replaces** `add-newsletter-subscription`, which planned to subscribe contacts to

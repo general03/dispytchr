@@ -8,6 +8,7 @@
 - [x] 1.6 Sending with `send_to` (unit tests with `FakeEmailSender`: one email with the attachment, count and period in the subject, empty export still sent, `EmailNotSent` raised again)
 - [x] 1.7 Expose the use case on `UseCases`
 - [x] 1.8 `NewsletterExportFile` leaves out the addresses starting with `=`, `+` or `-` (unit tests: each character left out, count without them, an address with the character elsewhere kept)
+- [x] 1.9 `source` column: `Consent.granted_from` (source of the first proof) and the header `email,source` in `NewsletterExportFile` (unit tests: `granted_from` kept after a renewal from another source; file lines `email,source`; use case lists the first source of a consent renewed from another source); README, docs/architecture.md and CHANGELOG updated
 
 ## 2. Outbound adapters
 

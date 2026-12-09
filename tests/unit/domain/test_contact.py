@@ -21,11 +21,11 @@ def new_contact() -> Contact:
     return Contact.new(ContactId(uuid(1)), Email.parse("alice@example.com"), NOW)
 
 
-def proof(n: int, at: Timestamp = NOW) -> ConsentProof:
+def proof(n: int, at: Timestamp = NOW, source: SourceId = SOURCE) -> ConsentProof:
     return ConsentProof(
         id=ConsentId(uuid(100 + n)),
         granted_at=at,
-        source_id=SOURCE,
+        source_id=source,
         request_id=RequestId(uuid(200 + n)),
         wording_version="2026-11-v1",
     )
@@ -62,6 +62,16 @@ def test_renewed_consent_keeps_one_active_consent_and_appends_the_proof() -> Non
     consent = contact.consents[ConsentPurpose.NEWSLETTER]
     assert consent.proofs == [proof(1), proof(2, at=later)]
     assert consent.granted_at == NOW
+
+
+def test_consent_is_granted_from_the_source_of_its_first_proof() -> None:
+    contact = new_contact()
+    backend = SourceId("example-backend")
+
+    contact.record_newsletter_consent(proof(1))
+    contact.record_newsletter_consent(proof(2, source=backend))
+
+    assert contact.consents[ConsentPurpose.NEWSLETTER].granted_from == SOURCE
 
 
 def test_recording_the_same_proof_twice_is_idempotent() -> None:

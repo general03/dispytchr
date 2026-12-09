@@ -172,7 +172,7 @@ email or a team notification:
 | `NotificationActionExecutor` | Runs a `NotificationAction` on top of the `TeamNotifier` port: `New request on <source id> (newsletter: yes\|no)`, never the contact's address. Built without a notifier (no webhook configured), it stops the start-up if a source declares a notification action. |
 | `EmailActionExecutor` | Runs an `EmailAction` on top of the `EmailSender` port: finds the action's template, fills it with the action's parameters, addresses it to the contact and hands the `OutgoingEmail` to the sender. It checks every declared action when built (known template, every placeholder given), so a broken declaration stops the start-up instead of failing on a visitor's request. |
 | `EmailTemplate` | Subject and bodies of an email with `$name` placeholders. Escapes the values in the HTML body only. |
-| `NewsletterExportFile` | Builds the CSV of the newsletter export (header `email`, one address per line, stdlib `csv`) and its dated filename. Leaves out the addresses a spreadsheet would read as a formula (starting with `=`, `+` or `-`). |
+| `NewsletterExportFile` | Builds the CSV of the newsletter export (header `email,source`, one line per contact with its address and `Consent.granted_from`, the source of its first proof; stdlib `csv`) and its dated filename. Leaves out the addresses a spreadsheet would read as a formula (starting with `=`, `+` or `-`). |
 
 Why not elsewhere:
 
@@ -286,7 +286,7 @@ ExportNewsletterContacts.execute(period, send_to)
   ├─ with unit_of_work(): contacts.with_active_consent(NEWSLETTER, period.start(now))
   │     one query: contacts joined with their consents, a proof granted on or after
   │     the start, ordered by first proof; no commit
-  ├─ NewsletterExportFile.build(emails, today) → ExportFile(filename, content, count)
+  ├─ NewsletterExportFile.build(contacts, today) → ExportFile(filename, content, count)
   └─ with send_to: EmailSender.send(OutgoingEmail(..., attachments=(Attachment(...),)))
         EmailNotSent → exit 1 with its summary
 without --send-to: the command line writes ExportFile.content to standard output

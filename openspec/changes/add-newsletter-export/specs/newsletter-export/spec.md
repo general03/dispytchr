@@ -8,28 +8,36 @@ open a shell.
 
 ### Requirement: Newsletter export lists consenting contacts
 
-The system SHALL provide a command that produces a CSV file holding the email address of
-every contact with an active newsletter consent, one per line, after a header line
-`email`. Contacts without an active newsletter consent MUST NOT appear. Each address MUST
-appear once, in its normalized form, and the lines SHALL be ordered by the time the
-consent was first granted. By default the command writes the file to standard output.
+The system SHALL provide a command that produces a CSV file with the header
+`email,source`, then one line per contact with an active newsletter consent: its
+normalized address and the id of the source that first granted that consent. Other
+contacts MUST NOT appear. Each address MUST appear once, and the lines SHALL be ordered
+by the time the consent was first granted. By default the command writes the file to standard output.
 The command MUST NOT change any stored data.
 
 #### Scenario: Consenting and non-consenting contacts
 
 - **WHEN** `alice@example.com` gave newsletter consent and `bob@example.com` sent a
   request without it
-- **THEN** the export holds the header `email` and the line `alice@example.com` only
+- **THEN** the export holds the header `email,source` and the line
+  `alice@example.com,example-signup` only
 
 #### Scenario: Consent renewed
 
 - **WHEN** `alice@example.com` gave newsletter consent in two requests
 - **THEN** the export lists `alice@example.com` once
 
+#### Scenario: Consent renewed from another source
+
+- **WHEN** `alice@example.com` gave newsletter consent through `example-signup`, then
+  again through `example-backend`
+- **THEN** the export lists `alice@example.com,example-signup`, the source that first
+  granted the consent
+
 #### Scenario: Nobody consented
 
 - **WHEN** no contact has an active newsletter consent
-- **THEN** the export holds the header `email` only and the command succeeds
+- **THEN** the export holds the header `email,source` only and the command succeeds
 
 #### Scenario: Nothing changes
 
@@ -100,7 +108,7 @@ command with a non-zero status.
 - **WHEN** the export runs with `--last-days 7 --send-to owner@example.org` and two
   contacts are listed
 - **THEN** `owner@example.org` receives one email whose subject gives 2 contacts and the
-  period, with a CSV attachment holding the header and the two addresses
+  period, with a CSV attachment holding the header and the lines of the two contacts
 - **AND** standard output holds no address
 
 #### Scenario: Empty export sent

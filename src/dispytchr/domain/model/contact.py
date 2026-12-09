@@ -42,6 +42,10 @@ class Consent:
     def granted_at(self) -> Timestamp:
         return self.proofs[0].granted_at
 
+    @property
+    def granted_from(self) -> SourceId:
+        return self.proofs[0].source_id
+
 
 @dataclass(slots=True)
 class Contact:

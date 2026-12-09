@@ -4,9 +4,9 @@ from collections.abc import Sequence
 from datetime import date
 
 from dispytchr.application.ports.inbound.newsletter_export import ExportFile
-from dispytchr.domain.model.email import Email
+from dispytchr.domain.model.contact import ConsentPurpose, Contact
 
-HEADER = "email"
+HEADER = ("email", "source")
 FORMULA_PREFIXES = ("=", "+", "-")
 """A spreadsheet reads a cell starting with one of them as a formula (CSV injection).
 
@@ -15,21 +15,27 @@ FORMULA_PREFIXES = ("=", "+", "-")
 
 
 class NewsletterExportFile:
-    """The CSV a newsletter platform imports: a header, then one address per line.
+    """The CSV a newsletter platform imports: a header, then one line per contact with its
+    address and the source that first granted its newsletter consent.
 
     Addresses a spreadsheet would read as a formula are left out: they come from a public
     form, and are not real subscribers.
     """
 
-    @staticmethod
-    def build(emails: Sequence[Email], day: date) -> ExportFile:
-        listed = [email.value for email in emails if not email.value.startswith(FORMULA_PREFIXES)]
+    @classmethod
+    def build(cls, contacts: Sequence[Contact], day: date) -> ExportFile:
+        rows = [cls._row(c) for c in contacts if not c.email.value.startswith(FORMULA_PREFIXES)]
         text = io.StringIO()
         writer = csv.writer(text)
-        writer.writerow([HEADER])
-        writer.writerows([address] for address in listed)
+        writer.writerow(HEADER)
+        writer.writerows(rows)
         return ExportFile(
             filename=f"newsletter-export-{day.isoformat()}.csv",
             content=text.getvalue().encode(),
-            count=len(listed),
+            count=len(rows),
         )
+
+    @staticmethod
+    def _row(contact: Contact) -> tuple[str, str]:
+        consent = contact.consents[ConsentPurpose.NEWSLETTER]
+        return contact.email.value, consent.granted_from.value

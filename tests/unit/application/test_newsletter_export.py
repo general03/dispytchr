@@ -1,6 +1,7 @@
 import csv
 import io
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 import pytest
 
@@ -10,7 +11,9 @@ from dispytchr.application.ports.outbound.email_sender import EmailNotSent
 from dispytchr.application.services.newsletter_export_file import NewsletterExportFile
 from dispytchr.application.use_cases.capture_request import CaptureRequest
 from dispytchr.application.use_cases.export_newsletter_contacts import ExportNewsletterContacts
+from dispytchr.domain.model.contact import ConsentProof, Contact
 from dispytchr.domain.model.email import Email
+from dispytchr.domain.model.identifiers import ConsentId, ContactId, RequestId, SourceId
 from dispytchr.domain.model.timestamp import Timestamp
 from tests.unit.fakes import (
     FakeCaptureObserver,
@@ -19,10 +22,12 @@ from tests.unit.fakes import (
     FakeStore,
     FixedClock,
     SequentialIds,
+    example_server_source,
     example_source,
 )
 
 OWNER = Email("owner@example.org")
+NOW = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -50,7 +55,7 @@ def export(
 @pytest.fixture
 def capture(store: FakeStore, clock: FixedClock) -> CaptureRequest:
     return CaptureRequest(
-        sources=FakeSourceCatalog([example_source()]),
+        sources=FakeSourceCatalog([example_source(), example_server_source()]),
         unit_of_work=store.unit_of_work,
         clock=clock,
         ids=SequentialIds(),
@@ -58,12 +63,32 @@ def capture(store: FakeStore, clock: FixedClock) -> CaptureRequest:
     )
 
 
-def submit(capture: CaptureRequest, email: str, consent: bool = True) -> None:
-    capture.execute(IncomingCustomerRequest("example-signup", email, newsletter_consent=consent))
+def submit(
+    capture: CaptureRequest, email: str, consent: bool = True, source: str = "example-signup"
+) -> None:
+    capture.execute(IncomingCustomerRequest(source, email, newsletter_consent=consent))
+
+
+def rows(file: ExportFile) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(file.content.decode())))
 
 
 def lines(file: ExportFile) -> list[str]:
-    return [row[0] for row in csv.reader(io.StringIO(file.content.decode()))]
+    return [row[0] for row in rows(file)]
+
+
+def consenting(address: str, source: str = "example-signup") -> Contact:
+    contact = Contact.new(ContactId(UUID(int=1)), Email(address), Timestamp(NOW))
+    contact.record_newsletter_consent(
+        ConsentProof(
+            id=ConsentId(UUID(int=2)),
+            granted_at=Timestamp(NOW),
+            source_id=SourceId(source),
+            request_id=RequestId(UUID(int=3)),
+            wording_version="2026-11-v1",
+        )
+    )
+    return contact
 
 
 # Period
@@ -106,26 +131,32 @@ def test_number_of_days_is_at_least_one(days: int) -> None:
 # File
 
 
-def test_file_holds_the_header_then_one_address_per_line() -> None:
+def test_file_holds_the_header_then_one_contact_per_line() -> None:
     file = NewsletterExportFile.build(
-        [Email("alice@example.com"), Email("carol@example.com")], date(2026, 12, 8)
+        [consenting("alice@example.com"), consenting("carol@example.com", "example-backend")],
+        date(2026, 12, 8),
     )
 
-    assert lines(file) == ["email", "alice@example.com", "carol@example.com"]
+    assert rows(file) == [
+        ["email", "source"],
+        ["alice@example.com", "example-signup"],
+        ["carol@example.com", "example-backend"],
+    ]
     assert (file.filename, file.count) == ("newsletter-export-2026-12-08.csv", 2)
 
 
 @pytest.mark.parametrize("prefix", ["=", "+", "-"])
 def test_address_read_as_a_formula_is_left_out(prefix: str) -> None:
     file = NewsletterExportFile.build(
-        [Email(f"{prefix}cmd@example.com"), Email("alice@example.com")], date(2026, 12, 8)
+        [consenting(f"{prefix}cmd@example.com"), consenting("alice@example.com")],
+        date(2026, 12, 8),
     )
 
     assert (lines(file), file.count) == (["email", "alice@example.com"], 1)
 
 
 def test_formula_character_elsewhere_in_the_address_is_kept() -> None:
-    file = NewsletterExportFile.build([Email("alice+news-1@example.com")], date(2026, 12, 8))
+    file = NewsletterExportFile.build([consenting("alice+news-1@example.com")], date(2026, 12, 8))
 
     assert lines(file) == ["email", "alice+news-1@example.com"]
 
@@ -162,6 +193,19 @@ def test_renewed_consent_is_listed_once(
     submit(capture, "alice@example.com")
 
     assert lines(export.execute(ExportPeriod())) == ["email", "alice@example.com"]
+
+
+def test_renewed_consent_keeps_the_source_that_first_granted_it(
+    capture: CaptureRequest, clock: FixedClock, export: ExportNewsletterContacts
+) -> None:
+    submit(capture, "alice@example.com")
+    clock.advance(timedelta(days=1))
+    submit(capture, "alice@example.com", source="example-backend")
+
+    assert rows(export.execute(ExportPeriod())) == [
+        ["email", "source"],
+        ["alice@example.com", "example-signup"],
+    ]
 
 
 def test_period_keeps_new_and_renewed_consents(
