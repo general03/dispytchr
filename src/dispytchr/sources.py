@@ -36,8 +36,8 @@ SOURCES: tuple[Source, ...] = (
     Source(
         id=SourceId("my-app"),
         kind=SourceKind.SERVER,
-        key_sha256="xxxx",
+        key_sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         consent_wording_version="v1",
         rate_limit=RateLimit(max_requests=100, window_seconds=600),
-    )
+    ),
 )

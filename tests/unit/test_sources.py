@@ -41,3 +41,13 @@ def test_example_source_sends_a_welcome_email_once_per_hour_at_most() -> None:
     assert (action.name, action.template) == ("send-welcome", "welcome")
     assert action.cooldown == timedelta(hours=1)
     assert action.parameters["link_url"].startswith("https://")
+
+
+def test_example_server_source_accepts_no_key() -> None:
+    """A shipped example must not open a door if it is served by mistake."""
+    source = InMemorySourceCatalog(SOURCES).get("my-app")
+
+    assert source.kind is SourceKind.SERVER
+    assert not source.accepts_key("")
+    assert not source.accepts_key(None)
+    assert not source.accepts_key("any-key")

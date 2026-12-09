@@ -54,7 +54,7 @@ def importable(tmp_path: Path) -> Iterator[Path]:
 
 
 def test_shipped_example_is_loaded() -> None:
-    assert [s.id.value for s in load_sources("dispytchr.sources")] == ["example-signup"]
+    assert [s.id.value for s in load_sources("dispytchr.sources")] == ["example-signup", "my-app"]
 
 
 def test_own_module_is_loaded(importable: Path) -> None:
